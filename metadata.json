@@ -1,0 +1,6 @@
+{
+  "name": "FarsiSub",
+  "description": "دستیار زیرنویس زنده و ترجمه همزمان انگلیسی به فارسی با پنجره شناور",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,156 @@
+package com.example.model
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+
+enum class CaptureMode(val titleFa: String, val subtitleFa: String) {
+    INTERNAL_AUDIO(
+        titleFa = "حالت زنده (صدای داخلی برنامه‌ها)",
+        subtitleFa = "دریافت مستقیم صدای یوتیوب، مرورگر و پخش‌کننده‌ها (اندروید ۱۰ به بالا)"
+    ),
+    MICROPHONE(
+        titleFa = "حالت مستقل (میکروفون گوشی)",
+        subtitleFa = "دریافت صدا از میکروفون بدون نیاز به ضبط صدای داخلی (تمام نسخه‌ها)"
+    )
+}
+
+enum class SpeechEngineType(val titleFa: String, val descriptionFa: String, val supportsInternalAudio: Boolean) {
+    VOSK_OFFLINE(
+        titleFa = "Vosk آفلاین (جریانی)",
+        descriptionFa = "پردازش محلی با کمترین تأخیر روی صدای داخلی و میکروفون بدون نیاز به اینترنت",
+        supportsInternalAudio = true
+    ),
+    ANDROID_SPEECH(
+        titleFa = "تشخیص گفتار سیستم اندروید",
+        descriptionFa = "استفاده از موتور پیش‌فرض گوشی بدون دانلود مدل (فقط برای حالت میکروفون)",
+        supportsInternalAudio = false
+    ),
+    GEMINI_AUDIO_ONLINE(
+        titleFa = "هوش مصنوعی صوتی آنلاین (Gemini)",
+        descriptionFa = "تبدیل مستقیم صدا به زیرنویس فارسی در قطعات کوتاه (مناسب قبل از دانلود مدل آفلاین)",
+        supportsInternalAudio = true
+    )
+}
+
+enum class TranslationMode(val titleFa: String, val descriptionFa: String, val sendsDataOnline: Boolean) {
+    OFFLINE_MLKIT(
+        titleFa = "آفلاین (مدل روی گوشی ML Kit)",
+        descriptionFa = "پیش‌فرض رایگان و امن: بدون اینترنت و بدون ارسال متن به سرور (مدل ۳۰ مگابایتی)",
+        sendsDataOnline = false
+    ),
+    ONLINE_GEMINI(
+        titleFa = "آنلاین (ترجمه هوشمند ابری)",
+        descriptionFa = "ترجمه روان و محاوره‌ای از طریق سرویس ابری Firebase AI Logic (نیازمند اینترنت)",
+        sendsDataOnline = true
+    ),
+    AUTO_SMART(
+        titleFa = "هوشمند (آنلاین با جایگزین آفلاین)",
+        descriptionFa = "در صورت وجود اینترنت متن را به سرور ابری می‌فرستد و هنگام قطعی به مدل آفلاین برمی‌گردد",
+        sendsDataOnline = true
+    )
+}
+
+enum class OverlayCloseBehavior(val titleFa: String) {
+    ASK_ON_OVERLAY("نمایش منوی انتخاب روی پنجره (مخفی کردن یا توقف)"),
+    HIDE_OVERLAY_ONLY("فقط مخفی کردن پنجره (ادامه سرویس در پس‌زمینه)"),
+    STOP_SERVICE("توقف کامل سرویس و ضبط صدا")
+}
+
+enum class PipelineStatus(val titleFa: String, val isError: Boolean = false) {
+    READY("آماده به کار"),
+    CAPTURING_AUDIO("در حال دریافت صدا"),
+    RECOGNIZING_SPEECH("در حال تشخیص گفتار"),
+    TRANSLATING("در حال ترجمه"),
+    SHOWING_SUBTITLE("نمایش زیرنویس"),
+    PERMISSION_ERROR("خطای مجوز", isError = true),
+    MODEL_ERROR("خطای مدل", isError = true),
+    NETWORK_ERROR("خطای اینترنت", isError = true)
+}
+
+data class SubtitleAppearance(
+    val fontSizeSp: Float = 18f,
+    val textColorArgb: Int = Color(0xFFF8FAFC).toArgb(),
+    val bgColorArgb: Int = Color(0xFF0B1120).toArgb(),
+    val bgOpacity: Float = 0.82f,
+    val showEnglishSource: Boolean = true,
+    val maxLines: Int = 3,
+    val overlayWidthDp: Int = 320,
+    val overlayHeightDp: Int = 148,
+    val overlayX: Int = 24,
+    val overlayY: Int = 220,
+    val closeBehavior: OverlayCloseBehavior = OverlayCloseBehavior.ASK_ON_OVERLAY
+)
+
+data class SpeechConfig(
+    val engineType: SpeechEngineType = SpeechEngineType.VOSK_OFFLINE,
+    val selectedVoskModelId: String = "vosk-model-small-en-us-0.15",
+    val vadSensitivity: Float = 0.55f,
+    val antiRepeatEnabled: Boolean = true,
+    val partialResultsEnabled: Boolean = true
+)
+
+data class TranslationConfig(
+    val mode: TranslationMode = TranslationMode.OFFLINE_MLKIT
+)
+
+data class SubtitleEntry(
+    val id: Long,
+    val timestampMs: Long,
+    val englishText: String,
+    val persianText: String,
+    val isPartial: Boolean,
+    val engineLabel: String
+)
+
+data class ServiceRuntimeState(
+    val isRunning: Boolean = false,
+    val activeMode: CaptureMode? = null,
+    val status: PipelineStatus = PipelineStatus.READY,
+    val statusDetail: String = "سرویس آماده شروع است",
+    val isOverlayVisible: Boolean = false,
+    val isOverlayCollapsed: Boolean = false,
+    val currentEnglish: String = "",
+    val currentPersian: String = "",
+    val recentEntries: List<SubtitleEntry> = emptyList(),
+    val audioLevelRms: Float = 0f,
+    val silenceWarning: String? = null,
+    val lastLatencyMs: Long = 0L,
+    val errorMessage: String? = null
+)
+
+data class SpeechModelInfo(
+    val id: String,
+    val titleFa: String,
+    val descriptionFa: String,
+    val sizeMb: Int,
+    val downloadUrl: String,
+    val minRecommendedRamMb: Int,
+    val isDownloaded: Boolean = false,
+    val sizeOnDiskBytes: Long = 0L
+)
+
+data class ModelDownloadState(
+    val modelId: String? = null,
+    val progressPercent: Int = 0,
+    val statusText: String = "",
+    val isDownloading: Boolean = false,
+    val error: String? = null
+)
+
+data class DeviceCapabilities(
+    val androidVersion: String,
+    val apiLevel: Int,
+    val supportsInternalAudio: Boolean,
+    val totalRamMb: Long,
+    val availableRamMb: Long,
+    val isLowRamDevice: Boolean,
+    val freeStorageMb: Long,
+    val primaryAbi: String
+)
+
+data class PermissionSnapshot(
+    val hasOverlayPermission: Boolean,
+    val hasRecordAudioPermission: Boolean,
+    val hasNotificationPermission: Boolean,
+    val supportsInternalAudio: Boolean
+)

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">FarsiSub</string>
+    <string name="notification_channel_name">سرویس زیرنویس زنده FarsiSub</string>
+    <string name="notification_channel_desc">اعلان دائمی برای دریافت صدا و نمایش زیرنویس شناور روی برنامه‌ها</string>
+</resources>
