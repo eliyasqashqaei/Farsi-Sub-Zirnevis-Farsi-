@@ -4,10 +4,14 @@ import com.example.audio.WavEncoder
 import com.example.data.ModelManager
 import com.example.model.CaptureMode
 import com.example.model.PipelineStatus
+import com.example.model.SpeechConfig
 import com.example.model.TranslationConfig
 import com.example.model.TranslationMode
 import com.example.service.ServiceStateBus
+import com.example.speech.EnglishNormalizer
+import com.example.speech.SentenceSegmenter
 import com.example.speech.TextDeduplicator
+import com.example.translation.PersianPostProcessor
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -22,11 +26,52 @@ import org.junit.Test
 class ExampleUnitTest {
 
     @Test
-    fun defaultTranslationConfigIsOfflineFirst() {
-        val config = TranslationConfig()
-        assertEquals(TranslationMode.OFFLINE_MLKIT, config.mode)
-        assertFalse(config.mode.sendsDataOnline)
+    fun defaultConfigIsOfflineAndSentenceBased() {
+        val translation = TranslationConfig()
+        assertEquals(TranslationMode.OFFLINE_MLKIT, translation.mode)
+        assertFalse(translation.mode.sendsDataOnline)
+        assertTrue(TranslationMode.ONLINE_FREE_WEB.sendsDataOnline)
         assertTrue(TranslationMode.ONLINE_GEMINI.sendsDataOnline)
+
+        val speech = SpeechConfig()
+        assertFalse(speech.partialResultsEnabled)
+        assertTrue(speech.sentenceModeEnabled)
+    }
+
+    @Test
+    fun englishNormalizer_restoresContractionsCapitalizationAndQuestionMark() {
+        val statement = EnglishNormalizer.normalizeSentence("im gonna show you how i dont miss")
+        assertEquals("I'm going to show you how I don't miss.", statement)
+
+        val question = EnglishNormalizer.normalizeSentence("uh how are you doing today")
+        assertEquals("How are you doing today?", question)
+        assertTrue(EnglishNormalizer.isQuestion(question))
+    }
+
+    @Test
+    fun sentenceSegmenter_splitsLongMonologueAndFlushesOnSilence() {
+        val segmenter = SentenceSegmenter(
+            minWordsToEmitOnClause = 5,
+            maxWordsPerSentence = 10,
+            silenceFlushMs = 750L
+        )
+
+        val first = segmenter.addUtterance("hello everyone welcome back to the channel", nowMs = 1000L)
+        assertTrue(first.isEmpty())
+
+        val second = segmenter.addUtterance("and today we are building something really awesome together", nowMs = 1300L)
+        assertEquals(1, second.size)
+        assertEquals("Hello everyone welcome back to the channel.", second.first())
+
+        assertNull(segmenter.onAudioTick(isSilent = true, nowMs = 1600L))
+        val flushed = segmenter.onAudioTick(isSilent = true, nowMs = 2100L)
+        assertEquals("And today we are building something really awesome together.", flushed)
+    }
+
+    @Test
+    fun persianPostProcessor_normalizesArabicLettersAndQuestionMark() {
+        val cleaned = PersianPostProcessor.clean("«سلام علي كتاب كجا است ?»", isEnglishQuestion = true)
+        assertEquals("سلام علی کتاب کجا است؟", cleaned)
     }
 
     @Test

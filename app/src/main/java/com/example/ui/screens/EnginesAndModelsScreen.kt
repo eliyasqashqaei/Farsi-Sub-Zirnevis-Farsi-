@@ -93,7 +93,9 @@ fun EnginesAndModelsScreen(
     onVadSensitivityChanged: (Float) -> Unit,
     onAntiRepeatChanged: (Boolean) -> Unit,
     onPartialResultsChanged: (Boolean) -> Unit,
+    onSentenceModeChanged: (Boolean) -> Unit,
     onSelectTranslationMode: (TranslationMode) -> Unit,
+    onGeminiApiKeyChanged: (String) -> Unit,
     onDownloadVoskModel: (SpeechModelInfo) -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteVoskModel: (String) -> Unit,
@@ -104,6 +106,9 @@ fun EnginesAndModelsScreen(
 ) {
     var testInput by rememberSaveable {
         mutableStateOf("Hello everyone, welcome to this live tutorial on Android audio processing!")
+    }
+    var apiKeyDraft by rememberSaveable(translationConfig.geminiApiKey) {
+        mutableStateOf(translationConfig.geminiApiKey)
     }
 
     Box(
@@ -232,7 +237,12 @@ fun EnginesAndModelsScreen(
                             onCheckedChange = onAntiRepeatChanged
                         )
                         ToggleRow(
-                            title = "نمایش تدریجی زیرنویس (پیش‌نتیجه سریع)",
+                            title = "جمله‌بندی هوشمند و اصلاح علائم انگلیسی (پیشنهادی)",
+                            checked = speechConfig.sentenceModeEnabled,
+                            onCheckedChange = onSentenceModeChanged
+                        )
+                        ToggleRow(
+                            title = "ترجمه کلمه‌به‌کلمه قبل از پایان جمله (تأخیر کمتر، پرش بیشتر)",
                             checked = speechConfig.partialResultsEnabled,
                             onCheckedChange = onPartialResultsChanged
                         )
@@ -300,6 +310,37 @@ fun EnginesAndModelsScreen(
                                     )
                                 }
                             }
+                        }
+
+                        if (translationConfig.mode == TranslationMode.ONLINE_GEMINI ||
+                            translationConfig.mode == TranslationMode.AUTO_SMART ||
+                            speechConfig.engineType == SpeechEngineType.GEMINI_AUDIO_ONLINE
+                        ) {
+                            Text(
+                                text = "کلید API جمنای (اختیاری • فقط روی همین گوشی ذخیره می‌شود)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TealLight
+                            )
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                OutlinedTextField(
+                                    value = apiKeyDraft,
+                                    onValueChange = { newValue ->
+                                        apiKeyDraft = newValue
+                                        onGeminiApiKeyChanged(newValue)
+                                    },
+                                    singleLine = true,
+                                    label = { Text("AIza... (اختیاری)") },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = SpaceGroteskFontFamily),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("gemini_api_key_input")
+                                )
+                            }
+                            Text(
+                                text = "اگر کلید ندارید، گزینه «آنلاین سریع و رایگان» بدون هیچ کلیدی با کیفیت بالا کار می‌کند.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
                         }
 
                         // Real translation test

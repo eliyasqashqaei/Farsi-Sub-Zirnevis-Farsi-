@@ -35,17 +35,22 @@ enum class SpeechEngineType(val titleFa: String, val descriptionFa: String, val 
 enum class TranslationMode(val titleFa: String, val descriptionFa: String, val sendsDataOnline: Boolean) {
     OFFLINE_MLKIT(
         titleFa = "آفلاین (مدل روی گوشی ML Kit)",
-        descriptionFa = "پیش‌فرض رایگان و امن: بدون اینترنت و بدون ارسال متن به سرور (مدل ۳۰ مگابایتی)",
+        descriptionFa = "رایگان و کاملاً روی گوشی (~۳۰ مگابایت). همراه با جمله‌بندی و اصلاح گرامر انگلیسی برای بهبود دقت",
         sendsDataOnline = false
     ),
+    ONLINE_FREE_WEB(
+        titleFa = "آنلاین سریع و رایگان (بدون نیاز به کلید)",
+        descriptionFa = "ترجمه بسیار روان و دقیق با سرویس آنلاین رایگان بدون نیاز به کلید API یا تنظیمات اضافه (نیازمند اینترنت)",
+        sendsDataOnline = true
+    ),
     ONLINE_GEMINI(
-        titleFa = "آنلاین (ترجمه هوشمند ابری)",
-        descriptionFa = "ترجمه روان و محاوره‌ای از طریق سرویس ابری Firebase AI Logic (نیازمند اینترنت)",
+        titleFa = "آنلاین هوشمند Gemini (با کلید API شخصی)",
+        descriptionFa = "ترجمه محاوره‌ای و فیلمی بسیار دقیق با Gemini؛ نیازمند وارد کردن کلید رایگان Gemini در بخش پایین",
         sendsDataOnline = true
     ),
     AUTO_SMART(
-        titleFa = "هوشمند (آنلاین با جایگزین آفلاین)",
-        descriptionFa = "در صورت وجود اینترنت متن را به سرور ابری می‌فرستد و هنگام قطعی به مدل آفلاین برمی‌گردد",
+        titleFa = "هوشمند (آنلاین رایگان با جایگزین آفلاین)",
+        descriptionFa = "در صورت اتصال اینترنت ترجمه آنلاین روان انجام می‌دهد و هنگام قطعی اینترنت خودکار به ML Kit آفلاین برمی‌گردد",
         sendsDataOnline = true
     )
 }
@@ -74,8 +79,8 @@ data class SubtitleAppearance(
     val bgOpacity: Float = 0.82f,
     val showEnglishSource: Boolean = true,
     val maxLines: Int = 3,
-    val overlayWidthDp: Int = 320,
-    val overlayHeightDp: Int = 148,
+    val overlayWidthDp: Int = 328,
+    val overlayHeightDp: Int = 136,
     val overlayX: Int = 24,
     val overlayY: Int = 220,
     val closeBehavior: OverlayCloseBehavior = OverlayCloseBehavior.ASK_ON_OVERLAY
@@ -86,11 +91,13 @@ data class SpeechConfig(
     val selectedVoskModelId: String = "vosk-model-small-en-us-0.15",
     val vadSensitivity: Float = 0.55f,
     val antiRepeatEnabled: Boolean = true,
-    val partialResultsEnabled: Boolean = true
+    val partialResultsEnabled: Boolean = false,
+    val sentenceModeEnabled: Boolean = true
 )
 
 data class TranslationConfig(
-    val mode: TranslationMode = TranslationMode.OFFLINE_MLKIT
+    val mode: TranslationMode = TranslationMode.OFFLINE_MLKIT,
+    val geminiApiKey: String = ""
 )
 
 data class SubtitleEntry(

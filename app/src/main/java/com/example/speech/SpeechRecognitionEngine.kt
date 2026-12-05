@@ -8,17 +8,21 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Base64
 import android.util.Log
 import com.example.audio.AudioFrame
 import com.example.audio.WavEncoder
 import com.example.model.SpeechConfig
+import com.example.translation.PersianPostProcessor
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +31,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -56,6 +65,7 @@ class VoskSpeechProcessor(
     private var model: Model? = null
     private var recognizer: Recognizer? = null
     private var lastPartialEmitTimeMs = 0L
+    private val segmenter = SentenceSegmenter()
 
     init {
         val loadedModel = Model(modelDir.absolutePath)
@@ -69,14 +79,44 @@ class VoskSpeechProcessor(
         val accepted = rec.acceptWaveForm(frame.pcmBytes, frame.bytesRead)
         if (accepted) {
             val text = parseVoskField(rec.result, "text")
-            deduplicator.shouldEmitFinal(text, config.antiRepeatEnabled)?.let { finalText ->
-                onEmission(
-                    SpeechEmission(
-                        englishText = finalText,
-                        isPartial = false,
-                        engineLabel = "Vosk آفلاین"
+            val clean = deduplicator.shouldEmitFinal(text, config.antiRepeatEnabled)
+            if (!clean.isNullOrBlank()) {
+                if (config.sentenceModeEnabled && !config.partialResultsEnabled) {
+                    val sentences = segmenter.addUtterance(clean)
+                    for (sentence in sentences) {
+                        onEmission(
+                            SpeechEmission(
+                                englishText = sentence,
+                                isPartial = false,
+                                engineLabel = "Vosk آفلاین"
+                            )
+                        )
+                    }
+                    if (frame.isSilent) {
+                        segmenter.flushIfMinimumReached()?.let { flushed ->
+                            onEmission(
+                                SpeechEmission(
+                                    englishText = flushed,
+                                    isPartial = false,
+                                    engineLabel = "Vosk آفلاین"
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val output = if (config.sentenceModeEnabled) {
+                        EnglishNormalizer.normalizeSentence(clean).ifBlank { clean }
+                    } else {
+                        clean
+                    }
+                    onEmission(
+                        SpeechEmission(
+                            englishText = output,
+                            isPartial = false,
+                            engineLabel = "Vosk آفلاین"
+                        )
                     )
-                )
+                }
             }
         } else if (config.partialResultsEnabled) {
             val now = System.currentTimeMillis()
@@ -94,15 +134,54 @@ class VoskSpeechProcessor(
                 }
             }
         }
+
+        if (config.sentenceModeEnabled && !config.partialResultsEnabled) {
+            segmenter.onAudioTick(frame.isSilent)?.let { finishedSentence ->
+                onEmission(
+                    SpeechEmission(
+                        englishText = finishedSentence,
+                        isPartial = false,
+                        engineLabel = "Vosk آفلاین"
+                    )
+                )
+            }
+        }
     }
 
     override suspend fun flush() {
         val rec = recognizer ?: return
         val finalText = parseVoskField(rec.finalResult, "text")
-        deduplicator.shouldEmitFinal(finalText, config.antiRepeatEnabled)?.let { clean ->
+        val clean = deduplicator.shouldEmitFinal(finalText, config.antiRepeatEnabled)
+        if (config.sentenceModeEnabled && !config.partialResultsEnabled) {
+            if (!clean.isNullOrBlank()) {
+                segmenter.addUtterance(clean).forEach { sentence ->
+                    onEmission(
+                        SpeechEmission(
+                            englishText = sentence,
+                            isPartial = false,
+                            engineLabel = "Vosk آفلاین"
+                        )
+                    )
+                }
+            }
+            segmenter.flushAll()?.let { remainder ->
+                onEmission(
+                    SpeechEmission(
+                        englishText = remainder,
+                        isPartial = false,
+                        engineLabel = "Vosk آفلاین"
+                    )
+                )
+            }
+        } else if (!clean.isNullOrBlank()) {
+            val output = if (config.sentenceModeEnabled) {
+                EnglishNormalizer.normalizeSentence(clean).ifBlank { clean }
+            } else {
+                clean
+            }
             onEmission(
                 SpeechEmission(
-                    englishText = clean,
+                    englishText = output,
                     isPartial = false,
                     engineLabel = "Vosk آفلاین"
                 )
@@ -111,6 +190,7 @@ class VoskSpeechProcessor(
     }
 
     override fun release() {
+        segmenter.clear()
         try {
             recognizer?.close()
         } catch (e: Exception) {
@@ -136,12 +216,20 @@ class VoskSpeechProcessor(
 }
 
 class GeminiAudioSpeechProcessor(
+    private val context: Context,
     private val scope: CoroutineScope,
     private val config: SpeechConfig,
+    private val apiKeyProvider: () -> String,
     private val deduplicator: TextDeduplicator,
     private val onEmission: suspend (SpeechEmission) -> Unit,
-    private val onError: (String) -> Unit
+    private val onFatalError: (String) -> Unit
 ) : StreamingSpeechProcessor {
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
 
     private val schema = Schema.obj(
         properties = mapOf(
@@ -150,9 +238,13 @@ class GeminiAudioSpeechProcessor(
         )
     )
 
+    private fun hasFirebaseApp(): Boolean {
+        return runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+    }
+
     private val model by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = "gemini-2.5-flash",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
@@ -165,9 +257,20 @@ class GeminiAudioSpeechProcessor(
     private var voicedFramesCount = 0
     private var chunkStartMs = System.currentTimeMillis()
     private val inFlight = AtomicBoolean(false)
+    private val fatalStopped = AtomicBoolean(false)
     private var currentJob: Job? = null
 
+    init {
+        if (apiKeyProvider().isBlank() && !hasFirebaseApp()) {
+            fatalStopped.set(true)
+            onFatalError(
+                "موتور صوتی Gemini نیاز به کلید API دارد. لطفاً در تب «مدل‌ها» موتور گفتار را روی «Vosk آفلاین» بگذارید یا کلید رایگان Gemini وارد کنید."
+            )
+        }
+    }
+
     override suspend fun processAudioFrame(frame: AudioFrame) {
+        if (fatalStopped.get()) return
         if (!frame.isSilent) {
             voicedFramesCount++
         }
@@ -178,7 +281,6 @@ class GeminiAudioSpeechProcessor(
         if ((pcmBuffer.size() >= maxBytes || (elapsedMs >= 3200L && voicedFramesCount >= 3)) && !inFlight.get()) {
             dispatchCurrentChunk()
         } else if (pcmBuffer.size() > maxBytes * 2) {
-            // Drop old silence buffer if network is busy
             pcmBuffer.reset()
             voicedFramesCount = 0
             chunkStartMs = System.currentTimeMillis()
@@ -186,6 +288,7 @@ class GeminiAudioSpeechProcessor(
     }
 
     private fun dispatchCurrentChunk() {
+        if (fatalStopped.get()) return
         val bytes = pcmBuffer.toByteArray()
         val hasVoice = voicedFramesCount >= 2
         pcmBuffer.reset()
@@ -196,26 +299,46 @@ class GeminiAudioSpeechProcessor(
         if (!inFlight.compareAndSet(false, true)) return
 
         val wavBytes = WavEncoder.encodePcm16ToWav(bytes, sampleRate = 16000, channels = 1)
+        val userKey = apiKeyProvider().trim()
         currentJob = scope.launch(Dispatchers.IO) {
             try {
-                val response = withTimeout(18_000L) {
-                    model.generateContent(
-                        content {
-                            inlineData(wavBytes, "audio/wav")
-                            text(
-                                "Transcribe any English speech in this short audio clip and translate it into natural, concise Persian subtitles. If there is only music, noise, or silence, return empty strings."
-                            )
-                        }
-                    )
+                val raw = if (userKey.isNotEmpty()) {
+                    callGeminiRestAudio(wavBytes, userKey)
+                } else if (hasFirebaseApp()) {
+                    val response = withTimeout(18_000L) {
+                        model.generateContent(
+                            content {
+                                inlineData(wavBytes, "audio/wav")
+                                text(
+                                    "Transcribe any English speech in this short audio clip and translate it into natural, concise Persian subtitles. If there is only music, noise, or silence, return empty strings."
+                                )
+                            }
+                        )
+                    }
+                    response.text ?: return@launch
+                } else {
+                    if (fatalStopped.compareAndSet(false, true)) {
+                        onFatalError(
+                            "موتور صوتی Gemini در این نسخه بدون کلید API فعال نیست. از «Vosk آفلاین» استفاده کنید."
+                        )
+                    }
+                    return@launch
                 }
-                val raw = response.text ?: return@launch
+
                 val json = JSONObject(raw)
-                val en = deduplicator.shouldEmitFinal(json.optString("english", ""), config.antiRepeatEnabled)
-                val fa = json.optString("persian", "").trim()
-                if (!en.isNullOrBlank() && fa.isNotBlank()) {
+                val rawEn = json.optString("english", "")
+                val en = deduplicator.shouldEmitFinal(rawEn, config.antiRepeatEnabled)
+                val normalizedEn = if (!en.isNullOrBlank()) {
+                    EnglishNormalizer.normalizeSentence(en).ifBlank { en }
+                } else {
+                    ""
+                }
+                val rawFa = json.optString("persian", "").trim()
+                val fa = PersianPostProcessor.clean(rawFa, EnglishNormalizer.isQuestion(normalizedEn))
+                if (normalizedEn.isNotBlank() && fa.isNotBlank()) {
                     onEmission(
                         SpeechEmission(
-                            englishText = en,
+                            englishText = normalizedEn,
                             persianOverride = fa,
                             isPartial = false,
                             engineLabel = "Gemini صوتی"
@@ -226,20 +349,77 @@ class GeminiAudioSpeechProcessor(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Gemini audio processing error", e)
-                onError("خطا در ارتباط با سرویس صوتی آنلاین: ${e.localizedMessage ?: "بررسی اینترنت"}")
+                if (fatalStopped.compareAndSet(false, true)) {
+                    onFatalError("خطا در سرویس صوتی آنلاین: ${e.localizedMessage ?: "بررسی اینترنت یا کلید API"}")
+                }
             } finally {
                 inFlight.set(false)
             }
         }
     }
 
+    private suspend fun callGeminiRestAudio(wavBytes: ByteArray, apiKey: String): String {
+        return withContext(Dispatchers.IO) {
+            val base64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+            val prompt =
+                "Transcribe any English speech in this short audio clip and translate it into natural, concise Persian subtitles. " +
+                    "Return JSON with keys \"english\" and \"persian\". If there is only music, noise, or silence, return empty strings for both."
+
+            val parts = JSONArray()
+                .put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject()
+                            .put("mime_type", "audio/wav")
+                            .put("data", base64Audio)
+                    )
+                )
+                .put(JSONObject().put("text", prompt))
+
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseMimeType", "application/json")
+                        .put("temperature", 0.2)
+                )
+            }
+
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = runCatching {
+                        JSONObject(body).optJSONObject("error")?.optString("message")
+                    }.getOrNull()
+                    throw IllegalStateException("خطای کلید Gemini (کد ${response.code}): ${errMsg ?: "نامشخص"}")
+                }
+                val root = JSONObject(body)
+                root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    .orEmpty()
+            }
+        }
+    }
+
     override suspend fun flush() {
-        if (voicedFramesCount >= 2 && pcmBuffer.size() >= 8000 && !inFlight.get()) {
+        if (!fatalStopped.get() && voicedFramesCount >= 2 && pcmBuffer.size() >= 8000 && !inFlight.get()) {
             dispatchCurrentChunk()
         }
     }
 
     override fun release() {
+        fatalStopped.set(true)
         currentJob?.cancel()
         pcmBuffer.reset()
     }
@@ -329,9 +509,14 @@ class AndroidSystemSpeechEngine(
                     consecutiveErrors = 0
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                     deduplicator.shouldEmitFinal(text, config.antiRepeatEnabled)?.let { clean ->
+                        val normalized = if (config.sentenceModeEnabled) {
+                            EnglishNormalizer.normalizeSentence(clean).ifBlank { clean }
+                        } else {
+                            clean
+                        }
                         onEmission(
                             SpeechEmission(
-                                englishText = clean,
+                                englishText = normalized,
                                 isPartial = false,
                                 engineLabel = "سیستم اندروید"
                             )

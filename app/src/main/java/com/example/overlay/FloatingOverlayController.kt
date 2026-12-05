@@ -18,7 +18,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
@@ -48,7 +47,6 @@ class FloatingOverlayController(
     private var statusDotView: View? = null
     private var statusLabelView: TextView? = null
     private var englishTextView: TextView? = null
-    private var persianScrollView: ScrollView? = null
     private var persianTextView: TextView? = null
     private var cardBackgroundDrawable: GradientDrawable? = null
 
@@ -109,18 +107,23 @@ class FloatingOverlayController(
 
             if (currentAppearance.showEnglishSource && english.isNotBlank()) {
                 englishTextView?.visibility = View.VISIBLE
-                englishTextView?.text = english
+                englishTextView?.text = english.trim()
             } else {
                 englishTextView?.visibility = View.GONE
             }
 
-            persianTextView?.text = when {
-                persian.isNotBlank() -> persian
-                !warning.isNullOrBlank() -> warning
+            val displayPersian = when {
+                persian.isNotBlank() -> persian.trim()
+                !warning.isNullOrBlank() -> warning.trim()
                 else -> "در انتظار شنیدن گفتار..."
             }
-            persianScrollView?.post {
-                persianScrollView?.fullScroll(View.FOCUS_DOWN)
+            persianTextView?.apply {
+                maxLines = currentAppearance.maxLines.coerceIn(1, 4)
+                setTextSize(
+                    TypedValue.COMPLEX_UNIT_SP,
+                    if (status.isError) currentAppearance.fontSizeSp.coerceAtMost(14f) else currentAppearance.fontSizeSp
+                )
+                text = displayPersian
             }
         }
     }
@@ -145,7 +148,8 @@ class FloatingOverlayController(
         expandedLayout = null
         collapsedPill = null
         closeChoiceBar = null
-        persianScrollView = null
+        persianTextView = null
+        englishTextView = null
         layoutParams = null
         isShowing = false
         isCollapsed = false
@@ -191,7 +195,7 @@ class FloatingOverlayController(
         val expanded = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = bgDrawable
-            setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(6))
+            setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(4))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -223,7 +227,7 @@ class FloatingOverlayController(
         val statusTv = TextView(context).apply {
             text = "FarsiSub • آماده به کار"
             setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = vazirTypeface
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -276,53 +280,46 @@ class FloatingOverlayController(
         choiceBar.addView(cancelBtn)
         closeChoiceBar = choiceBar
 
-        // English source text
+        // Compact English source sentence
         val enTv = TextView(context).apply {
             textDirection = View.TEXT_DIRECTION_LTR
             gravity = Gravity.START
             setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, (appearance.fontSizeSp * 0.72f).coerceIn(11f, 18f))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, (appearance.fontSizeSp * 0.68f).coerceIn(10.5f, 15f))
             typeface = groteskTypeface
             maxLines = 2
-            ellipsize = TextUtils.TruncateAt.START
-            visibility = if (appearance.showEnglishSource) View.VISIBLE else View.GONE
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dpToPx(4)
+                topMargin = dpToPx(3)
             }
         }
         englishTextView = enTv
 
-        // Scrollable Persian primary subtitle so long text wraps and scrolls cleanly
-        val scrollView = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            ).apply {
-                topMargin = dpToPx(4)
-            }
-        }
-        persianScrollView = scrollView
-
+        // Bounded Persian sentence view: displays the latest complete sentence cleanly without overflowing the box
         val faTv = TextView(context).apply {
             textDirection = View.TEXT_DIRECTION_RTL
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setTextColor(appearance.textColorArgb)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, appearance.fontSizeSp)
+            setLineSpacing(0f, 1.15f)
             typeface = vazirTypeface
+            maxLines = appearance.maxLines.coerceIn(1, 4)
+            ellipsize = TextUtils.TruncateAt.END
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
             text = "در انتظار شنیدن گفتار..."
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            ).apply {
+                topMargin = dpToPx(2)
+            }
         }
         persianTextView = faTv
-        scrollView.addView(faTv)
 
         // Bottom resize row explicitly LTR so grip sits at bottom-right and dx > 0 widens naturally
         val bottomRow = LinearLayout(context).apply {
@@ -337,9 +334,9 @@ class FloatingOverlayController(
         val resizeGrip = TextView(context).apply {
             text = "⤢ تغییر اندازه"
             setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             typeface = vazirTypeface
-            setPadding(dpToPx(6), dpToPx(2), dpToPx(4), dpToPx(2))
+            setPadding(dpToPx(6), dpToPx(1), dpToPx(4), dpToPx(1))
         }
         attachResizeTouchListener(resizeGrip)
         bottomRow.addView(resizeGrip)
@@ -347,7 +344,7 @@ class FloatingOverlayController(
         expanded.addView(topBar)
         expanded.addView(choiceBar)
         expanded.addView(enTv)
-        expanded.addView(scrollView)
+        expanded.addView(faTv)
         expanded.addView(bottomRow)
 
         // Collapsed pill view
@@ -422,9 +419,10 @@ class FloatingOverlayController(
         persianTextView?.apply {
             setTextColor(appearance.textColorArgb)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, appearance.fontSizeSp)
+            maxLines = appearance.maxLines.coerceIn(1, 4)
         }
         englishTextView?.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, (appearance.fontSizeSp * 0.72f).coerceIn(11f, 18f))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, (appearance.fontSizeSp * 0.68f).coerceIn(10.5f, 15f))
             visibility = if (appearance.showEnglishSource && text.isNotBlank()) View.VISIBLE else View.GONE
         }
         if (!isCollapsed) {
@@ -450,7 +448,7 @@ class FloatingOverlayController(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = vazirTypeface
             background = chipBg
-            setPadding(dpToPx(7), dpToPx(4), dpToPx(7), dpToPx(4))
+            setPadding(dpToPx(7), dpToPx(3), dpToPx(7), dpToPx(3))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -534,7 +532,7 @@ class FloatingOverlayController(
                     val dx = (event.rawX - initialTouchX).toInt()
                     val dy = (event.rawY - initialTouchY).toInt()
                     val newW = (initialW + dx).coerceIn(dpToPx(200), screenWidth - dpToPx(16))
-                    val newH = (initialH + dy).coerceIn(dpToPx(104), (screenHeight * 0.45f).toInt())
+                    val newH = (initialH + dy).coerceIn(dpToPx(96), (screenHeight * 0.40f).toInt())
                     params.width = newW
                     params.height = newH
                     runCatching { windowManager.updateViewLayout(root, params) }

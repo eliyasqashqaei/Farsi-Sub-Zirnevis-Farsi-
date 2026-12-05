@@ -41,9 +41,11 @@ class SettingsRepository(private val context: Context) {
         val VOSK_MODEL_ID = stringPreferencesKey("vosk_model_id")
         val VAD_SENSITIVITY = floatPreferencesKey("vad_sensitivity")
         val ANTI_REPEAT = booleanPreferencesKey("anti_repeat")
-        val PARTIAL_RESULTS = booleanPreferencesKey("partial_results")
+        val PARTIAL_RESULTS_V2 = booleanPreferencesKey("partial_results_v2")
+        val SENTENCE_MODE = booleanPreferencesKey("sentence_mode")
 
         val TRANSLATION_MODE = stringPreferencesKey("translation_mode")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
     }
 
     val captureModeFlow: Flow<CaptureMode> = context.farsiSubDataStore.data.map { prefs ->
@@ -86,7 +88,8 @@ class SettingsRepository(private val context: Context) {
             selectedVoskModelId = prefs[Keys.VOSK_MODEL_ID] ?: defaults.selectedVoskModelId,
             vadSensitivity = prefs[Keys.VAD_SENSITIVITY] ?: defaults.vadSensitivity,
             antiRepeatEnabled = prefs[Keys.ANTI_REPEAT] ?: defaults.antiRepeatEnabled,
-            partialResultsEnabled = prefs[Keys.PARTIAL_RESULTS] ?: defaults.partialResultsEnabled
+            partialResultsEnabled = prefs[Keys.PARTIAL_RESULTS_V2] ?: defaults.partialResultsEnabled,
+            sentenceModeEnabled = prefs[Keys.SENTENCE_MODE] ?: defaults.sentenceModeEnabled
         )
     }
 
@@ -96,7 +99,10 @@ class SettingsRepository(private val context: Context) {
         val mode = runCatching {
             if (modeRaw != null) TranslationMode.valueOf(modeRaw) else defaults.mode
         }.getOrDefault(defaults.mode)
-        TranslationConfig(mode = mode)
+        TranslationConfig(
+            mode = mode,
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: defaults.geminiApiKey
+        )
     }
 
     suspend fun setCaptureMode(mode: CaptureMode) {
@@ -156,25 +162,32 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateSpeechConfig(transform: (SpeechConfig) -> SpeechConfig) {
         context.farsiSubDataStore.edit { prefs ->
+            val defaults = SpeechConfig()
             val current = SpeechConfig(
                 engineType = runCatching {
                     prefs[Keys.SPEECH_ENGINE]?.let { SpeechEngineType.valueOf(it) }
-                }.getOrNull() ?: SpeechEngineType.VOSK_OFFLINE,
-                selectedVoskModelId = prefs[Keys.VOSK_MODEL_ID] ?: "vosk-model-small-en-us-0.15",
-                vadSensitivity = prefs[Keys.VAD_SENSITIVITY] ?: 0.55f,
-                antiRepeatEnabled = prefs[Keys.ANTI_REPEAT] ?: true,
-                partialResultsEnabled = prefs[Keys.PARTIAL_RESULTS] ?: true
+                }.getOrNull() ?: defaults.engineType,
+                selectedVoskModelId = prefs[Keys.VOSK_MODEL_ID] ?: defaults.selectedVoskModelId,
+                vadSensitivity = prefs[Keys.VAD_SENSITIVITY] ?: defaults.vadSensitivity,
+                antiRepeatEnabled = prefs[Keys.ANTI_REPEAT] ?: defaults.antiRepeatEnabled,
+                partialResultsEnabled = prefs[Keys.PARTIAL_RESULTS_V2] ?: defaults.partialResultsEnabled,
+                sentenceModeEnabled = prefs[Keys.SENTENCE_MODE] ?: defaults.sentenceModeEnabled
             )
             val updated = transform(current)
             prefs[Keys.SPEECH_ENGINE] = updated.engineType.name
             prefs[Keys.VOSK_MODEL_ID] = updated.selectedVoskModelId
             prefs[Keys.VAD_SENSITIVITY] = updated.vadSensitivity
             prefs[Keys.ANTI_REPEAT] = updated.antiRepeatEnabled
-            prefs[Keys.PARTIAL_RESULTS] = updated.partialResultsEnabled
+            prefs[Keys.PARTIAL_RESULTS_V2] = updated.partialResultsEnabled
+            prefs[Keys.SENTENCE_MODE] = updated.sentenceModeEnabled
         }
     }
 
     suspend fun setTranslationMode(mode: TranslationMode) {
         context.farsiSubDataStore.edit { it[Keys.TRANSLATION_MODE] = mode.name }
+    }
+
+    suspend fun setGeminiApiKey(apiKey: String) {
+        context.farsiSubDataStore.edit { it[Keys.GEMINI_API_KEY] = apiKey.trim() }
     }
 }

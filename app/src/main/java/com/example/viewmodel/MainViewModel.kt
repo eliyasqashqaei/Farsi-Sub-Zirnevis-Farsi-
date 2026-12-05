@@ -167,9 +167,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setSentenceMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateSpeechConfig { it.copy(sentenceModeEnabled = enabled) }
+        }
+    }
+
     fun setTranslationMode(mode: TranslationMode) {
         viewModelScope.launch {
             settingsRepo.setTranslationMode(mode)
+        }
+    }
+
+    fun setGeminiApiKey(apiKey: String) {
+        viewModelScope.launch {
+            settingsRepo.setGeminiApiKey(apiKey)
         }
     }
 
@@ -242,7 +254,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _testTranslationState.value = TranslationTestUiState.Loading
             val start = System.currentTimeMillis()
             try {
-                val res = translator.translate(trimmed, translationConfig.value.mode)
+                val cfg = translationConfig.value
+                val res = translator.translate(trimmed, cfg.mode, cfg.geminiApiKey)
                 val elapsed = System.currentTimeMillis() - start
                 _testTranslationState.value = TranslationTestUiState.Success(
                     persian = res.persianText,

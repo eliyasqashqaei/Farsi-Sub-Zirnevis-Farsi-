@@ -6,7 +6,9 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import com.example.data.awaitTask
 import com.example.model.TranslationMode
+import com.example.speech.EnglishNormalizer
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
@@ -15,8 +17,18 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 
 private const val TAG = "PersianTranslator"
 
@@ -29,21 +41,31 @@ data class TranslationResult(
 
 class SmartPersianTranslator(private val context: Context) {
 
-    private val cache = object : LinkedHashMap<String, String>(200, 0.75f, true) {
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val cache = object : LinkedHashMap<String, String>(240, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
-            return size > 200
+            return size > 240
         }
     }
 
     private var mlKitTranslator: Translator? = null
     private var mlKitPrepared = false
 
+    private fun hasFirebaseApp(): Boolean {
+        return runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+    }
+
     private val geminiModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = "gemini-2.5-flash",
             generationConfig = generationConfig {
                 temperature = 0.15f
-                maxOutputTokens = 160
+                maxOutputTokens = 180
             }
         )
     }
@@ -71,43 +93,77 @@ class SmartPersianTranslator(private val context: Context) {
         }
     }
 
-    suspend fun translate(englishText: String, mode: TranslationMode): TranslationResult {
-        val normalized = englishText.trim()
-        if (normalized.isEmpty()) {
+    suspend fun translate(
+        englishText: String,
+        mode: TranslationMode,
+        geminiApiKey: String = ""
+    ): TranslationResult {
+        val raw = englishText.trim()
+        if (raw.isEmpty()) {
             return TranslationResult("", "آماده", isOffline = true)
         }
 
+        val normalized = EnglishNormalizer.normalizeSentence(raw).ifBlank { raw }
+        val isQuestion = EnglishNormalizer.isQuestion(normalized)
+        val cacheScope = if (mode == TranslationMode.OFFLINE_MLKIT) "offline" else "online_${mode.name}"
+        val cacheKey = "$cacheScope|$normalized"
+
         synchronized(cache) {
-            cache[normalized]?.let { cached ->
-                return TranslationResult(cached, "کش سریع", isOffline = true)
+            cache[cacheKey]?.let { cached ->
+                return TranslationResult(
+                    persianText = cached,
+                    usedEngineLabel = "کش سریع",
+                    isOffline = mode == TranslationMode.OFFLINE_MLKIT
+                )
             }
         }
 
         return when (mode) {
-            TranslationMode.OFFLINE_MLKIT -> translateOffline(normalized)
-            TranslationMode.ONLINE_GEMINI -> translateOnline(normalized)
+            TranslationMode.OFFLINE_MLKIT -> {
+                translateOffline(normalized, isQuestion, cacheKey)
+            }
+            TranslationMode.ONLINE_FREE_WEB -> {
+                translateOnlineFreeWeb(normalized, isQuestion, cacheKey)
+            }
+            TranslationMode.ONLINE_GEMINI -> {
+                translateOnlineGemini(normalized, isQuestion, geminiApiKey, cacheKey)
+            }
             TranslationMode.AUTO_SMART -> {
                 if (isNetworkAvailable()) {
                     try {
-                        translateOnline(normalized)
+                        if (geminiApiKey.isNotBlank() || hasFirebaseApp()) {
+                            try {
+                                translateOnlineGemini(normalized, isQuestion, geminiApiKey, cacheKey)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                translateOnlineFreeWeb(normalized, isQuestion, cacheKey)
+                            }
+                        } else {
+                            translateOnlineFreeWeb(normalized, isQuestion, cacheKey)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "Online Gemini failed in AUTO_SMART, falling back to offline ML Kit", e)
-                        val offline = translateOffline(normalized)
+                        Log.w(TAG, "Online translation failed in AUTO_SMART, falling back to ML Kit", e)
+                        val offline = translateOffline(normalized, isQuestion, "offline|$normalized")
                         offline.copy(
                             networkWarning = "اتصال آنلاین ناموفق بود؛ ترجمه با مدل آفلاین انجام شد"
                         )
                     }
                 } else {
-                    val offline = translateOffline(normalized)
+                    val offline = translateOffline(normalized, isQuestion, "offline|$normalized")
                     offline.copy(networkWarning = "اینترنت قطع است؛ ترجمه با مدل آفلاین انجام شد")
                 }
             }
         }
     }
 
-    private suspend fun translateOffline(english: String): TranslationResult {
+    private suspend fun translateOffline(
+        english: String,
+        isQuestion: Boolean,
+        cacheKey: String
+    ): TranslationResult {
         val translator = getOrCreateMlKit()
         if (!mlKitPrepared) {
             val ready = prepareOfflineModelIfNeeded()
@@ -115,42 +171,145 @@ class SmartPersianTranslator(private val context: Context) {
                 throw IllegalStateException("مدل ترجمه آفلاین فارسی دانلود نشده است. از بخش مدیریت مدل‌ها دانلود کنید.")
             }
         }
-        val translated = translator.translate(english).awaitTask().trim()
-        if (translated.isNotEmpty()) {
-            synchronized(cache) { cache[english] = translated }
+        val rawPersian = translator.translate(english).awaitTask().trim()
+        val cleaned = PersianPostProcessor.clean(rawPersian, isQuestion)
+        if (cleaned.isNotEmpty()) {
+            synchronized(cache) { cache[cacheKey] = cleaned }
         }
         return TranslationResult(
-            persianText = translated,
+            persianText = cleaned,
             usedEngineLabel = "ML Kit آفلاین",
             isOffline = true
         )
     }
 
-    private suspend fun translateOnline(english: String): TranslationResult {
+    private suspend fun translateOnlineFreeWeb(
+        english: String,
+        isQuestion: Boolean,
+        cacheKey: String
+    ): TranslationResult {
         if (!isNetworkAvailable()) {
             throw IllegalStateException("اتصال اینترنت برقرار نیست")
         }
-        val response = withTimeout(12_000L) {
-            geminiModel.generateContent(
-                content {
-                    text(
-                        "Translate the following live English subtitle into natural, fluent, concise Persian. " +
-                            "Output ONLY the Persian translation without quotes, explanations, or English words unless a proper noun.\n\n" +
-                            english
-                    )
+        val translated = withContext(Dispatchers.IO) {
+            val encoded = URLEncoder.encode(english, "UTF-8")
+            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=fa&dt=t&q=$encoded"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Android)")
+                .get()
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful || body.isBlank()) {
+                    throw IllegalStateException("خطای سرور ترجمه رایگان (کد ${response.code})")
                 }
+                val outer = JSONArray(body)
+                val sentences = outer.getJSONArray(0)
+                val sb = StringBuilder()
+                for (i in 0 until sentences.length()) {
+                    val part = sentences.optJSONArray(i)?.optString(0).orEmpty()
+                    sb.append(part)
+                }
+                sb.toString()
+            }
+        }
+        val cleaned = PersianPostProcessor.clean(translated, isQuestion)
+        if (cleaned.isEmpty()) {
+            throw IllegalStateException("پاسخی از سرویس ترجمه رایگان دریافت نشد")
+        }
+        synchronized(cache) { cache[cacheKey] = cleaned }
+        return TranslationResult(
+            persianText = cleaned,
+            usedEngineLabel = "آنلاین رایگان",
+            isOffline = false
+        )
+    }
+
+    private suspend fun translateOnlineGemini(
+        english: String,
+        isQuestion: Boolean,
+        userApiKey: String,
+        cacheKey: String
+    ): TranslationResult {
+        if (!isNetworkAvailable()) {
+            throw IllegalStateException("اتصال اینترنت برقرار نیست")
+        }
+        val prompt =
+            "Translate the following English subtitle sentence into natural, fluent, conversational Persian. " +
+                "Output ONLY the Persian translation without quotes, explanations, or English words unless a proper noun.\n\n" +
+                english
+
+        val trimmedKey = userApiKey.trim()
+        val rawTranslated = if (trimmedKey.isNotEmpty()) {
+            callGeminiRestText(prompt, trimmedKey)
+        } else if (hasFirebaseApp()) {
+            val response = withTimeout(12_000L) {
+                geminiModel.generateContent(content { text(prompt) })
+            }
+            response.text?.trim().orEmpty()
+        } else {
+            throw IllegalStateException(
+                "برای حالت Gemini کلید API شخصی را در بخش «مدل‌ها» وارد کنید، یا گزینه «آنلاین سریع و رایگان» را انتخاب نمایید."
             )
         }
-        val translated = response.text?.trim().orEmpty()
-        if (translated.isEmpty()) {
-            throw IllegalStateException("پاسخی از سرویس ترجمه دریافت نشد")
+
+        val cleaned = PersianPostProcessor.clean(rawTranslated, isQuestion)
+        if (cleaned.isEmpty()) {
+            throw IllegalStateException("پاسخی از Gemini دریافت نشد")
         }
-        synchronized(cache) { cache[english] = translated }
+        synchronized(cache) { cache[cacheKey] = cleaned }
         return TranslationResult(
-            persianText = translated,
+            persianText = cleaned,
             usedEngineLabel = "Gemini آنلاین",
             isOffline = false
         )
+    }
+
+    private suspend fun callGeminiRestText(prompt: String, apiKey: String): String {
+        return withContext(Dispatchers.IO) {
+            val payload = JSONObject().apply {
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", prompt))
+                        )
+                    )
+                )
+                put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("temperature", 0.15)
+                        .put("maxOutputTokens", 180)
+                )
+            }
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = runCatching {
+                        JSONObject(body).optJSONObject("error")?.optString("message")
+                    }.getOrNull()
+                    throw IllegalStateException(
+                        "خطای کلید یا سرویس Gemini (کد ${response.code}): ${errMsg ?: "لطفاً کلید API را بررسی کنید"}"
+                    )
+                }
+                val root = JSONObject(body)
+                root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    .orEmpty()
+            }
+        }
     }
 
     fun isNetworkAvailable(): Boolean {

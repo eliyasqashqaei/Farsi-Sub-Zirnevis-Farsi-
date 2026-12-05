@@ -342,7 +342,9 @@ class SubtitleForegroundService : Service() {
                 privacyBadge = privacyBadge
             )
 
-            if (currentTranslationConfig.mode != TranslationMode.ONLINE_GEMINI) {
+            if (currentTranslationConfig.mode == TranslationMode.OFFLINE_MLKIT ||
+                currentTranslationConfig.mode == TranslationMode.AUTO_SMART
+            ) {
                 launch(Dispatchers.IO) {
                     translator.prepareOfflineModelIfNeeded()
                 }
@@ -396,21 +398,20 @@ class SubtitleForegroundService : Service() {
                 SpeechEngineType.GEMINI_AUDIO_ONLINE -> {
                     if (!translator.isNetworkAvailable()) {
                         val msg = "برای موتور صوتی آنلاین Gemini اتصال اینترنت لازم است"
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.NETWORK_ERROR, msg)
                         overlayController.updateContent(PipelineStatus.NETWORK_ERROR, "", msg, privacyBadge = "آنلاین")
-                        stopPipelineAndService(msg)
+                        stopPipelineAndService(msg, PipelineStatus.NETWORK_ERROR)
                         return@launch
                     }
                     GeminiAudioSpeechProcessor(
+                        context = applicationContext,
                         scope = serviceScope,
                         config = speechConfig,
+                        apiKeyProvider = { currentTranslationConfig.geminiApiKey },
                         deduplicator = deduplicator,
                         onEmission = { emission -> handleSpeechEmission(emission) },
-                        onError = { errMsg ->
-                            ServiceStateBus.update {
-                                it.copy(status = PipelineStatus.NETWORK_ERROR, statusDetail = errMsg, errorMessage = errMsg)
-                            }
+                        onFatalError = { errMsg ->
                             overlayController.updateContent(PipelineStatus.NETWORK_ERROR, "", errMsg, privacyBadge = "آنلاین")
+                            stopPipelineAndService(errMsg, PipelineStatus.NETWORK_ERROR)
                         }
                     )
                 }
@@ -422,14 +423,15 @@ class SubtitleForegroundService : Service() {
                         }
                     } else {
                         GeminiAudioSpeechProcessor(
+                            context = applicationContext,
                             scope = serviceScope,
                             config = speechConfig,
+                            apiKeyProvider = { currentTranslationConfig.geminiApiKey },
                             deduplicator = deduplicator,
                             onEmission = { emission -> handleSpeechEmission(emission) },
-                            onError = { errMsg ->
-                                ServiceStateBus.update {
-                                    it.copy(status = PipelineStatus.NETWORK_ERROR, statusDetail = errMsg, errorMessage = errMsg)
-                                }
+                            onFatalError = { errMsg ->
+                                overlayController.updateContent(PipelineStatus.NETWORK_ERROR, "", errMsg, privacyBadge = "آنلاین")
+                                stopPipelineAndService(errMsg, PipelineStatus.NETWORK_ERROR)
                             }
                         )
                     }
@@ -471,8 +473,13 @@ class SubtitleForegroundService : Service() {
                             }
                         } else null
                         ServiceStateBus.update { it.copy(silenceWarning = warning) }
-                        if (silent && warning != null) {
-                            overlayController.updateContent(PipelineStatus.CAPTURING_AUDIO, "", warning, privacyBadge = privacyBadge)
+                        if (silent) {
+                            val shortHint = if (mode == CaptureMode.INTERNAL_AUDIO) {
+                                "صدایی از برنامه دریافت نمی‌شود..."
+                            } else {
+                                "در انتظار گفتار از میکروفون..."
+                            }
+                            overlayController.updateContent(PipelineStatus.CAPTURING_AUDIO, "", shortHint, privacyBadge = privacyBadge)
                         }
                     }
                 )
@@ -520,6 +527,9 @@ class SubtitleForegroundService : Service() {
     }
 
     private suspend fun handleSpeechEmission(emission: SpeechEmission) {
+        if (emission.isPartial && !currentSpeechConfig.partialResultsEnabled) {
+            return
+        }
         val mySeq = utteranceSeq.incrementAndGet()
         val now = System.currentTimeMillis()
         val privacyBadge = currentPrivacyLabel()
@@ -573,7 +583,11 @@ class SubtitleForegroundService : Service() {
                 return@withLock
             }
             try {
-                val result = translator.translate(emission.englishText, currentTranslationConfig.mode)
+                val result = translator.translate(
+                    englishText = emission.englishText,
+                    mode = currentTranslationConfig.mode,
+                    geminiApiKey = currentTranslationConfig.geminiApiKey
+                )
                 val latency = System.currentTimeMillis() - startTime
                 if (mySeq > lastRenderedSeq.get()) {
                     lastRenderedSeq.set(mySeq)
@@ -656,7 +670,7 @@ class SubtitleForegroundService : Service() {
         mediaProjection = null
     }
 
-    private fun stopPipelineAndService(reason: String) {
+    private fun stopPipelineAndService(reason: String, status: PipelineStatus = PipelineStatus.READY) {
         stopActivePipelineOnly()
         overlayController.hide()
         isOverlayCurrentlyVisible = false
@@ -664,7 +678,7 @@ class SubtitleForegroundService : Service() {
         ServiceStateBus.setRunning(
             running = false,
             mode = null,
-            status = PipelineStatus.READY,
+            status = status,
             detail = reason
         )
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
