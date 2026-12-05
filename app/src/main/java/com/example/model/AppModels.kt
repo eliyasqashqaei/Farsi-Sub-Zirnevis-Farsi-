@@ -17,7 +17,12 @@ enum class CaptureMode(val titleFa: String, val subtitleFa: String) {
 enum class SpeechEngineType(val titleFa: String, val descriptionFa: String, val supportsInternalAudio: Boolean) {
     VOSK_OFFLINE(
         titleFa = "Vosk آفلاین (جریانی)",
-        descriptionFa = "پردازش محلی با کمترین تأخیر روی صدای داخلی و میکروفون بدون نیاز به اینترنت",
+        descriptionFa = "پردازش محلی با کمترین تأخیر روی صدای داخلی و میکروفون (شامل مدل سبک تا مدل ۲.۳ گیگابایتی GigaSpeech)",
+        supportsInternalAudio = true
+    ),
+    MOONSHINE_ONNX(
+        titleFa = "Moonshine ONNX آفلاین (مدل جدید)",
+        descriptionFa = "موتور عصبی جدید با نشانه‌گذاری و تشخیص طبیعی گفتار انگلیسی روی دستگاه بدون اینترنت",
         supportsInternalAudio = true
     ),
     ANDROID_SPEECH(
@@ -27,15 +32,20 @@ enum class SpeechEngineType(val titleFa: String, val descriptionFa: String, val 
     ),
     GEMINI_AUDIO_ONLINE(
         titleFa = "هوش مصنوعی صوتی آنلاین (Gemini)",
-        descriptionFa = "تبدیل مستقیم صدا به زیرنویس فارسی در قطعات کوتاه (مناسب قبل از دانلود مدل آفلاین)",
+        descriptionFa = "تبدیل مستقیم صدا به زیرنویس فارسی در قطعات کوتاه (نیازمند اینترنت و کلید API)",
         supportsInternalAudio = true
     )
 }
 
 enum class TranslationMode(val titleFa: String, val descriptionFa: String, val sendsDataOnline: Boolean) {
     OFFLINE_MLKIT(
-        titleFa = "آفلاین (مدل روی گوشی ML Kit)",
-        descriptionFa = "رایگان و کاملاً روی گوشی (~۳۰ مگابایت). همراه با جمله‌بندی و اصلاح گرامر انگلیسی برای بهبود دقت",
+        titleFa = "آفلاین سبک (مدل روی گوشی ML Kit)",
+        descriptionFa = "رایگان و سریع (~۳۰ مگابایت). مناسب تمام گوشی‌ها همراه با جمله‌بندی و اصلاح علائم انگلیسی",
+        sendsDataOnline = false
+    ),
+    OFFLINE_NLLB_ONNX(
+        titleFa = "آفلاین عصبی پیشرفته (NLLB-200 • ۱.۱ گیگابایت)",
+        descriptionFa = "مدل قدرتمند Meta NLLB-200 روی گوشی بدون اینترنت؛ دقت بسیار بالاتر ولی نیازمند گوشی قوی‌تر (۶+ گیگابایت رم)",
         sendsDataOnline = false
     ),
     ONLINE_FREE_WEB(
@@ -50,7 +60,7 @@ enum class TranslationMode(val titleFa: String, val descriptionFa: String, val s
     ),
     AUTO_SMART(
         titleFa = "هوشمند (آنلاین رایگان با جایگزین آفلاین)",
-        descriptionFa = "در صورت اتصال اینترنت ترجمه آنلاین روان انجام می‌دهد و هنگام قطعی اینترنت خودکار به ML Kit آفلاین برمی‌گردد",
+        descriptionFa = "در صورت اتصال اینترنت ترجمه آنلاین روان انجام می‌دهد و هنگام قطعی اینترنت به NLLB یا ML Kit آفلاین برمی‌گردد",
         sendsDataOnline = true
     )
 }
@@ -89,6 +99,7 @@ data class SubtitleAppearance(
 data class SpeechConfig(
     val engineType: SpeechEngineType = SpeechEngineType.VOSK_OFFLINE,
     val selectedVoskModelId: String = "vosk-model-small-en-us-0.15",
+    val selectedMoonshineModelId: String = "moonshine-tiny-en",
     val vadSensitivity: Float = 0.55f,
     val antiRepeatEnabled: Boolean = true,
     val partialResultsEnabled: Boolean = false,
@@ -125,12 +136,19 @@ data class ServiceRuntimeState(
     val errorMessage: String? = null
 )
 
+enum class SpeechModelEngineKind(val labelFa: String) {
+    VOSK("Vosk جریانی"),
+    MOONSHINE("Moonshine ONNX (جدید)")
+}
+
 data class SpeechModelInfo(
     val id: String,
+    val engineKind: SpeechModelEngineKind = SpeechModelEngineKind.VOSK,
     val titleFa: String,
     val descriptionFa: String,
     val sizeMb: Int,
     val downloadUrl: String,
+    val hfRepoId: String? = null,
     val minRecommendedRamMb: Int,
     val isDownloaded: Boolean = false,
     val sizeOnDiskBytes: Long = 0L

@@ -18,6 +18,7 @@ import com.example.model.PermissionSnapshot
 import com.example.model.ServiceRuntimeState
 import com.example.model.SpeechConfig
 import com.example.model.SpeechEngineType
+import com.example.model.SpeechModelEngineKind
 import com.example.model.SpeechModelInfo
 import com.example.model.SubtitleAppearance
 import com.example.model.TranslationConfig
@@ -46,7 +47,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FarsiSubApp
     private val settingsRepo = app.settingsRepository
     private val modelManager = app.modelManager
-    private val translator = SmartPersianTranslator(application.applicationContext)
+    private val translator = SmartPersianTranslator(application.applicationContext, modelManager)
 
     val captureMode: StateFlow<CaptureMode> = settingsRepo.captureModeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CaptureMode.INTERNAL_AUDIO)
@@ -64,6 +65,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val speechModels: StateFlow<List<SpeechModelInfo>> = modelManager.speechModels
     val isMlKitPersianReady: StateFlow<Boolean> = modelManager.isMlKitPersianReady
+    val isNllbOnnxReady: StateFlow<Boolean> = modelManager.isNllbOnnxReady
+    val nllbSizeOnDiskBytes: StateFlow<Long> = modelManager.nllbSizeOnDiskBytes
     val downloadState: StateFlow<ModelDownloadState> = modelManager.downloadState
 
     private val _deviceCapabilities = MutableStateFlow(modelManager.getDeviceCapabilities())
@@ -149,6 +152,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectMoonshineModel(modelId: String) {
+        viewModelScope.launch {
+            settingsRepo.updateSpeechConfig { it.copy(selectedMoonshineModelId = modelId) }
+        }
+    }
+
+    fun selectSpeechModel(info: SpeechModelInfo) {
+        when (info.engineKind) {
+            SpeechModelEngineKind.VOSK -> selectVoskModel(info.id)
+            SpeechModelEngineKind.MOONSHINE -> selectMoonshineModel(info.id)
+        }
+    }
+
     fun setVadSensitivity(value: Float) {
         viewModelScope.launch {
             settingsRepo.updateSpeechConfig { it.copy(vadSensitivity = value) }
@@ -186,16 +202,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadVoskModel(info: SpeechModelInfo) {
+        downloadSpeechModel(info)
+    }
+
+    fun downloadSpeechModel(info: SpeechModelInfo) {
         viewModelScope.launch {
-            val res = modelManager.downloadVoskModel(info)
+            val res = modelManager.downloadSpeechModel(info)
             if (res.isSuccess) {
-                settingsRepo.updateSpeechConfig { it.copy(selectedVoskModelId = info.id) }
+                when (info.engineKind) {
+                    SpeechModelEngineKind.VOSK -> {
+                        settingsRepo.updateSpeechConfig { it.copy(selectedVoskModelId = info.id) }
+                    }
+                    SpeechModelEngineKind.MOONSHINE -> {
+                        settingsRepo.updateSpeechConfig { it.copy(selectedMoonshineModelId = info.id) }
+                    }
+                }
             }
         }
     }
 
     fun cancelModelDownload(resetPartial: Boolean = false) {
         modelManager.cancelCurrentDownload(resetPartialFile = resetPartial)
+    }
+
+    fun deleteSpeechModel(info: SpeechModelInfo) {
+        viewModelScope.launch {
+            modelManager.deleteSpeechModel(info)
+        }
     }
 
     fun deleteVoskModel(modelId: String) {
@@ -216,6 +249,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun downloadNllbOnnx() {
+        viewModelScope.launch {
+            modelManager.downloadNllbOnnxModel()
+        }
+    }
+
+    fun deleteNllbOnnx() {
+        viewModelScope.launch {
+            modelManager.deleteNllbOnnxModel()
+        }
+    }
+
     fun isSpeechReadyForSelectedMode(): Boolean {
         val cfg = speechConfig.value
         val mode = captureMode.value
@@ -226,6 +271,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         return when (effective) {
             SpeechEngineType.VOSK_OFFLINE -> modelManager.getBestAvailableVoskModelDir(cfg.selectedVoskModelId) != null
+            SpeechEngineType.MOONSHINE_ONNX -> modelManager.getBestAvailableMoonshineModelDir(cfg.selectedMoonshineModelId) != null
             SpeechEngineType.ANDROID_SPEECH -> true
             SpeechEngineType.GEMINI_AUDIO_ONLINE -> true
         }

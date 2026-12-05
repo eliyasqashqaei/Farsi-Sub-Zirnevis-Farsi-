@@ -151,4 +151,26 @@ class ExampleUnitTest {
         assertEquals(0, ServiceStateBus.state.value.recentEntries.size)
         ServiceStateBus.setRunning(false, null, PipelineStatus.READY, "آماده به کار")
     }
+
+    @Test
+    fun offlineNeuralTranslationAndSpeechModesAreConfigured() {
+        assertFalse(TranslationMode.OFFLINE_NLLB_ONNX.sendsDataOnline)
+        assertTrue(com.example.model.SpeechEngineType.MOONSHINE_ONNX.supportsInternalAudio)
+
+        val tempDir = createTempDirectory("onnx_model_test").toFile()
+        try {
+            assertFalse(com.example.speech.MoonshineSpeechProcessor.isValidModelDir(tempDir))
+            assertFalse(com.example.translation.NllbOnnxTranslator.isValidModelDir(tempDir))
+
+            val payload = ByteArray(2048) { 0x01 }
+            File(tempDir, "tokenizer.json").writeBytes(payload)
+            File(tempDir, "encoder.onnx").writeBytes(payload)
+            File(tempDir, "decoder.onnx").writeBytes(payload)
+
+            assertTrue(com.example.speech.MoonshineSpeechProcessor.isValidModelDir(tempDir))
+            assertTrue(com.example.translation.NllbOnnxTranslator.isValidModelDir(tempDir))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

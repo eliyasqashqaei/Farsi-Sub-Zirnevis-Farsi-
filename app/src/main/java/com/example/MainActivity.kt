@@ -142,6 +142,8 @@ fun FarsiSubRoot(
     val serviceState by viewModel.serviceState.collectAsStateWithLifecycle()
     val speechModels by viewModel.speechModels.collectAsStateWithLifecycle()
     val isMlKitReady by viewModel.isMlKitPersianReady.collectAsStateWithLifecycle()
+    val isNllbReady by viewModel.isNllbOnnxReady.collectAsStateWithLifecycle()
+    val nllbSizeOnDiskBytes by viewModel.nllbSizeOnDiskBytes.collectAsStateWithLifecycle()
     val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
     val deviceCapabilities by viewModel.deviceCapabilities.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
@@ -358,6 +360,7 @@ fun FarsiSubRoot(
                             permissions = permissions,
                             isSpeechReady = viewModel.isSpeechReadyForSelectedMode(),
                             isMlKitReady = isMlKitReady,
+                            isNllbReady = isNllbReady,
                             downloadState = downloadState,
                             onSelectMode = viewModel::setCaptureMode,
                             onStartClicked = { handleStartSubtitleService() },
@@ -384,22 +387,26 @@ fun FarsiSubRoot(
                             translationConfig = translationConfig,
                             speechModels = speechModels,
                             isMlKitReady = isMlKitReady,
+                            isNllbReady = isNllbReady,
+                            nllbSizeOnDiskBytes = nllbSizeOnDiskBytes,
                             downloadState = downloadState,
                             deviceCapabilities = deviceCapabilities,
                             testState = testState,
                             onSelectSpeechEngine = viewModel::setSpeechEngine,
-                            onSelectVoskModel = viewModel::selectVoskModel,
+                            onSelectSpeechModel = viewModel::selectSpeechModel,
                             onVadSensitivityChanged = viewModel::setVadSensitivity,
                             onAntiRepeatChanged = viewModel::setAntiRepeat,
                             onPartialResultsChanged = viewModel::setPartialResults,
                             onSentenceModeChanged = viewModel::setSentenceMode,
                             onSelectTranslationMode = viewModel::setTranslationMode,
                             onGeminiApiKeyChanged = viewModel::setGeminiApiKey,
-                            onDownloadVoskModel = viewModel::downloadVoskModel,
+                            onDownloadSpeechModel = viewModel::downloadSpeechModel,
                             onCancelDownload = { viewModel.cancelModelDownload(resetPartial = false) },
-                            onDeleteVoskModel = viewModel::deleteVoskModel,
+                            onDeleteSpeechModel = viewModel::deleteSpeechModel,
                             onDownloadMlKitPersian = viewModel::downloadMlKitPersian,
                             onDeleteMlKitPersian = viewModel::deleteMlKitPersian,
+                            onDownloadNllbOnnx = viewModel::downloadNllbOnnx,
+                            onDeleteNllbOnnx = viewModel::deleteNllbOnnx,
                             onTestTranslate = viewModel::testTranslate
                         )
                     }

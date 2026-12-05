@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.example.data.ModelManager
 import com.example.data.awaitTask
 import com.example.model.TranslationMode
 import com.example.speech.EnglishNormalizer
@@ -39,7 +40,10 @@ data class TranslationResult(
     val networkWarning: String? = null
 )
 
-class SmartPersianTranslator(private val context: Context) {
+class SmartPersianTranslator(
+    private val context: Context,
+    private val modelManager: ModelManager
+) {
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -55,6 +59,7 @@ class SmartPersianTranslator(private val context: Context) {
 
     private var mlKitTranslator: Translator? = null
     private var mlKitPrepared = false
+    private val nllbTranslator = NllbOnnxTranslator()
 
     private fun hasFirebaseApp(): Boolean {
         return runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
@@ -93,6 +98,20 @@ class SmartPersianTranslator(private val context: Context) {
         }
     }
 
+    suspend fun prepareNllbIfNeeded(): Boolean {
+        return try {
+            val dir = modelManager.getNllbModelDir()
+            if (!modelManager.isNllbModelReady()) return false
+            nllbTranslator.ensureLoaded(dir)
+        } catch (e: OutOfMemoryError) {
+            Log.e(TAG, "OOM preparing NLLB-200 ONNX", e)
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "NLLB-200 ONNX prepare failed", e)
+            false
+        }
+    }
+
     suspend fun translate(
         englishText: String,
         mode: TranslationMode,
@@ -105,7 +124,11 @@ class SmartPersianTranslator(private val context: Context) {
 
         val normalized = EnglishNormalizer.normalizeSentence(raw).ifBlank { raw }
         val isQuestion = EnglishNormalizer.isQuestion(normalized)
-        val cacheScope = if (mode == TranslationMode.OFFLINE_MLKIT) "offline" else "online_${mode.name}"
+        val cacheScope = when (mode) {
+            TranslationMode.OFFLINE_MLKIT -> "mlkit"
+            TranslationMode.OFFLINE_NLLB_ONNX -> "nllb"
+            else -> "online_${mode.name}"
+        }
         val cacheKey = "$cacheScope|$normalized"
 
         synchronized(cache) {
@@ -113,14 +136,17 @@ class SmartPersianTranslator(private val context: Context) {
                 return TranslationResult(
                     persianText = cached,
                     usedEngineLabel = "کش سریع",
-                    isOffline = mode == TranslationMode.OFFLINE_MLKIT
+                    isOffline = !mode.sendsDataOnline
                 )
             }
         }
 
         return when (mode) {
             TranslationMode.OFFLINE_MLKIT -> {
-                translateOffline(normalized, isQuestion, cacheKey)
+                translateOfflineMlKit(normalized, isQuestion, cacheKey)
+            }
+            TranslationMode.OFFLINE_NLLB_ONNX -> {
+                translateOfflineNllb(normalized, isQuestion, cacheKey)
             }
             TranslationMode.ONLINE_FREE_WEB -> {
                 translateOnlineFreeWeb(normalized, isQuestion, cacheKey)
@@ -145,21 +171,69 @@ class SmartPersianTranslator(private val context: Context) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "Online translation failed in AUTO_SMART, falling back to ML Kit", e)
-                        val offline = translateOffline(normalized, isQuestion, "offline|$normalized")
+                        Log.w(TAG, "Online translation failed in AUTO_SMART, falling back offline", e)
+                        val offline = translateBestOffline(normalized, isQuestion)
                         offline.copy(
                             networkWarning = "اتصال آنلاین ناموفق بود؛ ترجمه با مدل آفلاین انجام شد"
                         )
                     }
                 } else {
-                    val offline = translateOffline(normalized, isQuestion, "offline|$normalized")
+                    val offline = translateBestOffline(normalized, isQuestion)
                     offline.copy(networkWarning = "اینترنت قطع است؛ ترجمه با مدل آفلاین انجام شد")
                 }
             }
         }
     }
 
-    private suspend fun translateOffline(
+    private suspend fun translateBestOffline(
+        english: String,
+        isQuestion: Boolean
+    ): TranslationResult {
+        if (modelManager.isNllbModelReady()) {
+            try {
+                return translateOfflineNllb(english, isQuestion, "nllb|$english")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                Log.w(TAG, "NLLB OOM in fallback, using ML Kit", e)
+            } catch (e: Exception) {
+                Log.w(TAG, "NLLB fallback failed, using ML Kit", e)
+            }
+        }
+        return translateOfflineMlKit(english, isQuestion, "mlkit|$english")
+    }
+
+    private suspend fun translateOfflineNllb(
+        english: String,
+        isQuestion: Boolean,
+        cacheKey: String
+    ): TranslationResult {
+        val dir = modelManager.getNllbModelDir()
+        if (!modelManager.isNllbModelReady()) {
+            throw IllegalStateException(
+                "مدل ترجمه پیشرفته NLLB-200 نصب نشده است. از بخش «مدل‌ها» آن را دانلود کنید یا حالت ML Kit را برگزینید."
+            )
+        }
+        val cleaned = try {
+            nllbTranslator.translate(dir, english, isQuestion)
+        } catch (e: OutOfMemoryError) {
+            throw IllegalStateException(
+                "حافظه RAM گوشی برای اجرای NLLB-200 کافی نیست؛ از ML Kit آفلاین یا حالت آنلاین استفاده کنید.",
+                e
+            )
+        }
+        if (cleaned.isEmpty()) {
+            throw IllegalStateException("خروجی ترجمه NLLB-200 خالی بود")
+        }
+        synchronized(cache) { cache[cacheKey] = cleaned }
+        return TranslationResult(
+            persianText = cleaned,
+            usedEngineLabel = "NLLB-200 آفلاین",
+            isOffline = true
+        )
+    }
+
+    private suspend fun translateOfflineMlKit(
         english: String,
         isQuestion: Boolean,
         cacheKey: String
@@ -320,12 +394,9 @@ class SmartPersianTranslator(private val context: Context) {
     }
 
     fun close() {
-        try {
-            mlKitTranslator?.close()
-        } catch (_: Exception) {
-        } finally {
-            mlKitTranslator = null
-            mlKitPrepared = false
-        }
+        runCatching { mlKitTranslator?.close() }
+        mlKitTranslator = null
+        mlKitPrepared = false
+        nllbTranslator.close()
     }
 }

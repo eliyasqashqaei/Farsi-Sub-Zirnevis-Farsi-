@@ -108,6 +108,7 @@ fun HomeScreen(
     permissions: PermissionSnapshot,
     isSpeechReady: Boolean,
     isMlKitReady: Boolean,
+    isNllbReady: Boolean,
     downloadState: ModelDownloadState,
     onSelectMode: (CaptureMode) -> Unit,
     onStartClicked: () -> Unit,
@@ -188,6 +189,7 @@ fun HomeScreen(
                     translationConfig = translationConfig,
                     isSpeechReady = isSpeechReady,
                     isMlKitReady = isMlKitReady,
+                    isNllbReady = isNllbReady,
                     downloadState = downloadState,
                     onRequestOverlayPermission = onRequestOverlayPermission,
                     onRequestAudioPermission = onRequestAudioPermission,
@@ -560,6 +562,7 @@ private fun ReadinessChecklistCard(
     translationConfig: TranslationConfig,
     isSpeechReady: Boolean,
     isMlKitReady: Boolean,
+    isNllbReady: Boolean,
     downloadState: ModelDownloadState,
     onRequestOverlayPermission: () -> Unit,
     onRequestAudioPermission: () -> Unit,
@@ -614,9 +617,14 @@ private fun ReadinessChecklistCard(
                 actionLabel = "دانلود مدل",
                 onClick = onOpenModelsTab
             )
+            val isTranslationReady = when (translationConfig.mode) {
+                com.example.model.TranslationMode.OFFLINE_MLKIT -> isMlKitReady
+                com.example.model.TranslationMode.OFFLINE_NLLB_ONNX -> isNllbReady
+                else -> true
+            }
             ReadinessRow(
                 label = "ترجمه: ${translationConfig.mode.titleFa}",
-                isReady = isMlKitReady || translationConfig.mode != com.example.model.TranslationMode.OFFLINE_MLKIT,
+                isReady = isTranslationReady,
                 actionLabel = "مدیریت مدل‌ها",
                 onClick = onOpenModelsTab
             )

@@ -45,4 +45,86 @@ class ExampleRobolectricTest {
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("primary_toggle_button"))
         composeRule.onNodeWithTag("primary_toggle_button").assertIsDisplayed()
     }
+
+    @Test
+    fun catalogIncludesMoonshineVoskLargeAndGigaSpeech() {
+        val app = ApplicationProvider.getApplicationContext<FarsiSubApp>()
+        val ids = app.modelManager.getCatalog().map { it.id }.toSet()
+        assertTrue("moonshine-tiny-en" in ids)
+        assertTrue("moonshine-base-en" in ids)
+        assertTrue("vosk-model-small-en-us-0.15" in ids)
+        assertTrue("vosk-model-en-us-0.22-lgraph" in ids)
+        assertTrue("vosk-model-en-us-0.22" in ids)
+        assertTrue("vosk-model-en-us-0.42-gigaspeech" in ids)
+    }
+
+    @Test
+    fun huggingFaceTokenizersEncodeAndDecodeSyntheticJson() {
+        val tempDir = kotlin.io.path.createTempDirectory("tok_test").toFile()
+        try {
+            val unigramFile = java.io.File(tempDir, "nllb_tokenizer.json")
+            unigramFile.writeText(
+                """
+                {
+                  "added_tokens": [
+                    {"id": 2, "content": "</s>", "special": true},
+                    {"id": 10, "content": "eng_Latn", "special": true},
+                    {"id": 11, "content": "pes_Arab", "special": true}
+                  ],
+                  "model": {
+                    "type": "Unigram",
+                    "unk_id": 3,
+                    "vocab": [
+                      ["<s>", 0.0],
+                      ["<pad>", 0.0],
+                      ["</s>", 0.0],
+                      ["<unk>", 0.0],
+                      ["▁hello", -1.2],
+                      ["▁world", -1.5],
+                      ["▁سلام", -1.1],
+                      ["▁دنیا", -1.3],
+                      ["h", -5.0],
+                      ["e", -5.0],
+                      ["l", -5.0],
+                      ["o", -5.0],
+                      ["w", -5.0],
+                      ["r", -5.0],
+                      ["d", -5.0]
+                    ]
+                  }
+                }
+                """.trimIndent()
+            )
+            val nllbTok = com.example.onnx.HuggingFaceUnigramTokenizer.fromFile(unigramFile)
+            assertEquals(11, nllbTok.tokenId("pes_Arab"))
+            val encoded = nllbTok.encode("hello world", srcLangToken = "eng_Latn", eosToken = "</s>")
+            assertEquals(listOf(10L, 4L, 5L, 2L), encoded.toList())
+            val decoded = nllbTok.decode(listOf(11L, 6L, 7L, 2L))
+            assertEquals("سلام دنیا", decoded)
+
+            val bpeFile = java.io.File(tempDir, "moonshine_tokenizer.json")
+            bpeFile.writeText(
+                """
+                {
+                  "added_tokens": [
+                    {"id": 1, "content": "<s>", "special": true},
+                    {"id": 2, "content": "</s>", "special": true}
+                  ],
+                  "decoder": {"type": "ByteLevel"},
+                  "model": {
+                    "vocab": {
+                      "Hello": 10,
+                      "Ġworld": 11,
+                      "!": 12
+                    }
+                  }
+                }
+                """.trimIndent()
+            )
+            val bpe = com.example.onnx.HuggingFaceBpeDecoder.fromFile(bpeFile)
+            assertEquals("Hello world!", bpe.decode(listOf(1L, 10L, 11L, 12L, 2L)))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

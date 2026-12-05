@@ -39,6 +39,7 @@ class SettingsRepository(private val context: Context) {
 
         val SPEECH_ENGINE = stringPreferencesKey("speech_engine")
         val VOSK_MODEL_ID = stringPreferencesKey("vosk_model_id")
+        val MOONSHINE_MODEL_ID = stringPreferencesKey("moonshine_model_id")
         val VAD_SENSITIVITY = floatPreferencesKey("vad_sensitivity")
         val ANTI_REPEAT = booleanPreferencesKey("anti_repeat")
         val PARTIAL_RESULTS_V2 = booleanPreferencesKey("partial_results_v2")
@@ -86,6 +87,7 @@ class SettingsRepository(private val context: Context) {
         SpeechConfig(
             engineType = engine,
             selectedVoskModelId = prefs[Keys.VOSK_MODEL_ID] ?: defaults.selectedVoskModelId,
+            selectedMoonshineModelId = prefs[Keys.MOONSHINE_MODEL_ID] ?: defaults.selectedMoonshineModelId,
             vadSensitivity = prefs[Keys.VAD_SENSITIVITY] ?: defaults.vadSensitivity,
             antiRepeatEnabled = prefs[Keys.ANTI_REPEAT] ?: defaults.antiRepeatEnabled,
             partialResultsEnabled = prefs[Keys.PARTIAL_RESULTS_V2] ?: defaults.partialResultsEnabled,
@@ -168,6 +170,7 @@ class SettingsRepository(private val context: Context) {
                     prefs[Keys.SPEECH_ENGINE]?.let { SpeechEngineType.valueOf(it) }
                 }.getOrNull() ?: defaults.engineType,
                 selectedVoskModelId = prefs[Keys.VOSK_MODEL_ID] ?: defaults.selectedVoskModelId,
+                selectedMoonshineModelId = prefs[Keys.MOONSHINE_MODEL_ID] ?: defaults.selectedMoonshineModelId,
                 vadSensitivity = prefs[Keys.VAD_SENSITIVITY] ?: defaults.vadSensitivity,
                 antiRepeatEnabled = prefs[Keys.ANTI_REPEAT] ?: defaults.antiRepeatEnabled,
                 partialResultsEnabled = prefs[Keys.PARTIAL_RESULTS_V2] ?: defaults.partialResultsEnabled,
@@ -176,6 +179,7 @@ class SettingsRepository(private val context: Context) {
             val updated = transform(current)
             prefs[Keys.SPEECH_ENGINE] = updated.engineType.name
             prefs[Keys.VOSK_MODEL_ID] = updated.selectedVoskModelId
+            prefs[Keys.MOONSHINE_MODEL_ID] = updated.selectedMoonshineModelId
             prefs[Keys.VAD_SENSITIVITY] = updated.vadSensitivity
             prefs[Keys.ANTI_REPEAT] = updated.antiRepeatEnabled
             prefs[Keys.PARTIAL_RESULTS_V2] = updated.partialResultsEnabled

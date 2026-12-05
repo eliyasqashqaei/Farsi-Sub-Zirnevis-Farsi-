@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
@@ -61,6 +64,7 @@ import com.example.model.DeviceCapabilities
 import com.example.model.ModelDownloadState
 import com.example.model.SpeechConfig
 import com.example.model.SpeechEngineType
+import com.example.model.SpeechModelEngineKind
 import com.example.model.SpeechModelInfo
 import com.example.model.TranslationConfig
 import com.example.model.TranslationMode
@@ -78,6 +82,7 @@ import com.example.ui.theme.TealPrimary
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.TranslationTestUiState
+import java.util.Locale
 
 @Composable
 fun EnginesAndModelsScreen(
@@ -85,22 +90,26 @@ fun EnginesAndModelsScreen(
     translationConfig: TranslationConfig,
     speechModels: List<SpeechModelInfo>,
     isMlKitReady: Boolean,
+    isNllbReady: Boolean,
+    nllbSizeOnDiskBytes: Long,
     downloadState: ModelDownloadState,
     deviceCapabilities: DeviceCapabilities,
     testState: TranslationTestUiState,
     onSelectSpeechEngine: (SpeechEngineType) -> Unit,
-    onSelectVoskModel: (String) -> Unit,
+    onSelectSpeechModel: (SpeechModelInfo) -> Unit,
     onVadSensitivityChanged: (Float) -> Unit,
     onAntiRepeatChanged: (Boolean) -> Unit,
     onPartialResultsChanged: (Boolean) -> Unit,
     onSentenceModeChanged: (Boolean) -> Unit,
     onSelectTranslationMode: (TranslationMode) -> Unit,
     onGeminiApiKeyChanged: (String) -> Unit,
-    onDownloadVoskModel: (SpeechModelInfo) -> Unit,
+    onDownloadSpeechModel: (SpeechModelInfo) -> Unit,
     onCancelDownload: () -> Unit,
-    onDeleteVoskModel: (String) -> Unit,
+    onDeleteSpeechModel: (SpeechModelInfo) -> Unit,
     onDownloadMlKitPersian: () -> Unit,
     onDeleteMlKitPersian: () -> Unit,
+    onDownloadNllbOnnx: () -> Unit,
+    onDeleteNllbOnnx: () -> Unit,
     onTestTranslate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -110,6 +119,9 @@ fun EnginesAndModelsScreen(
     var apiKeyDraft by rememberSaveable(translationConfig.geminiApiKey) {
         mutableStateOf(translationConfig.geminiApiKey)
     }
+
+    val moonshineModels = speechModels.filter { it.engineKind == SpeechModelEngineKind.MOONSHINE }
+    val voskModels = speechModels.filter { it.engineKind == SpeechModelEngineKind.VOSK }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -165,7 +177,7 @@ fun EnginesAndModelsScreen(
                         )
                         if (deviceCapabilities.isLowRamDevice) {
                             Text(
-                                text = "بهینه‌سازی خودکار: با توجه به رم محدود دستگاه، مدل سبک ۴۰ مگابایتی Vosk پیشنهاد می‌شود.",
+                                text = "پیشنهاد روی این گوشی: مدل‌های سبک Vosk (۴۰MB)، Moonshine Tiny (۵۵MB) و ML Kit (۳۰MB). مدل‌های سنگین‌تر ۱ تا ۲.۳ گیگابایتی برای گوشی‌های جدیدتر و قوی‌تر نیز در لیست پایین آماده دانلود هستند.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AmberAccent
                             )
@@ -187,7 +199,7 @@ fun EnginesAndModelsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "تنظیمات موتور تشخیص گفتار انگلیسی",
+                            text = "انتخاب موتور تشخیص گفتار انگلیسی",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -263,7 +275,7 @@ fun EnginesAndModelsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "تنظیمات ترجمه انگلیسی به فارسی",
+                            text = "انتخاب موتور ترجمه انگلیسی به فارسی",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -424,7 +436,7 @@ fun EnginesAndModelsScreen(
             // Model Manager Section
             item {
                 Text(
-                    text = "مدیریت و دانلود مدل‌های آفلاین",
+                    text = "مدیریت و دانلود مدل‌های آفلاین (رایگان)",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -476,6 +488,14 @@ fun EnginesAndModelsScreen(
                 }
             }
 
+            // Offline Translation Models Header
+            item {
+                SectionSubHeader(
+                    icon = Icons.Rounded.Translate,
+                    title = "مدل‌های ترجمه آفلاین (انگلیسی ← فارسی)"
+                )
+            }
+
             // ML Kit Persian Translation Model Card
             item {
                 Card(
@@ -495,19 +515,19 @@ fun EnginesAndModelsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "مدل ترجمه آفلاین انگلیسی ← فارسی (ML Kit)",
+                                    text = "ML Kit ترجمه سبک آفلاین (انگلیسی ← فارسی)",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "حجم تقریبی: ۳۰ مگابایت • ترجمه سریع و بدون اینترنت",
+                                    text = "حجم تقریبی: ۳۰ مگابایت • سریع، بسیار کم‌مصرف و قابل اجرا روی تمام گوشی‌ها",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary
                                 )
                             }
                             if (isMlKitReady) {
                                 IconButton(onClick = onDeleteMlKitPersian) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف مدل ترجمه", tint = RoseError)
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف مدل ML Kit", tint = RoseError)
                                 }
                             }
                         }
@@ -531,31 +551,21 @@ fun EnginesAndModelsScreen(
                             ) {
                                 Icon(Icons.Rounded.Download, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("دانلود مدل ترجمه آفلاین فارسی (~۳۰ مگابایت)", fontWeight = FontWeight.Bold)
+                                Text("دانلود مدل ML Kit (~۳۰ مگابایت)", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
             }
 
-            // Vosk Speech Models
-            items(speechModels.size) { idx ->
-                val model = speechModels[idx]
-                val isSelected = speechConfig.selectedVoskModelId == model.id
-                val ramWarning = deviceCapabilities.totalRamMb < model.minRecommendedRamMb
-
+            // NLLB-200 ONNX Advanced Offline Translation Card
+            item {
+                val nllbRamWarn = deviceCapabilities.totalRamMb < 6000L
                 Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isSelected && model.isDownloaded) SlateCardElevated else SlateCard
-                    ),
-                    border = BorderStroke(
-                        width = if (isSelected && model.isDownloaded) 1.5.dp else 1.dp,
-                        color = if (isSelected && model.isDownloaded) TealPrimary else SlateBorder
-                    ),
+                    colors = CardDefaults.cardColors(containerColor = SlateCard),
+                    border = BorderStroke(1.dp, if (isNllbReady) EmeraldSuccess.copy(alpha = 0.5f) else SlateBorder),
                     shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = model.isDownloaded) { onSelectVoskModel(model.id) }
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -568,70 +578,233 @@ fun EnginesAndModelsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = model.titleFa,
+                                    text = "Meta NLLB-200 ONNX (ترجمه عصبی پیشرفته و رایگان)",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = model.descriptionFa,
+                                    text = "حجم تقریبی: ۱.۱ گیگابایت • ۶۰۰ میلیون پارامتر کوانت‌شده (INT8) با دقت بسیار بالاتر در جمله‌بندی فارسی بدون اینترنت",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary
                                 )
                             }
-                            if (model.isDownloaded) {
-                                IconButton(onClick = { onDeleteVoskModel(model.id) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف مدل گفتار", tint = RoseError)
+                            if (isNllbReady) {
+                                IconButton(onClick = onDeleteNllbOnnx) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف مدل NLLB-200", tint = RoseError)
                                 }
                             }
                         }
 
-                        if (ramWarning && !model.isDownloaded) {
+                        if (nllbRamWarn && !isNllbReady) {
                             Text(
-                                text = "هشدار سخت‌افزاری: این مدل برای رم بالای ${model.minRecommendedRamMb} مگابایت مناسب است.",
+                                text = "توصیه سخت‌افزاری: برای اجرای روان این مدل گوشی با رم ۶ گیگابایت یا بالاتر پیشنهاد می‌شود.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AmberAccent
                             )
                         }
 
-                        if (model.isDownloaded) {
-                            val mb = model.sizeOnDiskBytes / (1024L * 1024L)
+                        if (isNllbReady) {
+                            val mb = nllbSizeOnDiskBytes / (1024L * 1024L)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(18.dp))
-                                    Text(
-                                        text = "نصب‌شده (${mb} مگابایت روی حافظه)",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = EmeraldSuccess
-                                    )
-                                }
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = if (isSelected) "مدل فعال" else "انتخاب به‌عنوان پیش‌فرض",
+                                    text = "نصب‌شده ($mb مگابایت) • از بخش تنظیمات ترجمه حالت NLLB-200 را انتخاب کنید",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = TealLight
+                                    color = EmeraldSuccess
                                 )
                             }
                         } else {
                             Button(
-                                onClick = { onDownloadVoskModel(model) },
+                                onClick = onDownloadNllbOnnx,
                                 enabled = !downloadState.isDownloading,
                                 colors = ButtonDefaults.buttonColors(containerColor = TealPrimary, contentColor = MidnightBg),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("download_${model.id}")
+                                    .testTag("download_nllb_button")
                             ) {
                                 Icon(Icons.Rounded.Download, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("دانلود مدل انگلیسی (${model.sizeMb} مگابایت)", fontWeight = FontWeight.Bold)
+                                Text("دانلود مدل پیشرفته NLLB-200 (~۱.۱ گیگابایت)", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
+                }
+            }
+
+            // Moonshine Neural Speech Models
+            item {
+                SectionSubHeader(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "مدل‌های جدید تشخیص گفتار عصبی (Moonshine ONNX • رایگان)"
+                )
+            }
+
+            items(moonshineModels, key = { it.id }) { model ->
+                SpeechModelCard(
+                    model = model,
+                    isSelected = speechConfig.selectedMoonshineModelId == model.id,
+                    deviceCapabilities = deviceCapabilities,
+                    downloadInProgress = downloadState.isDownloading,
+                    onSelect = {
+                        onSelectSpeechModel(model)
+                        onSelectSpeechEngine(SpeechEngineType.MOONSHINE_ONNX)
+                    },
+                    onDownload = { onDownloadSpeechModel(model) },
+                    onDelete = { onDeleteSpeechModel(model) }
+                )
+            }
+
+            // Vosk Speech Models (Small -> Large GigaSpeech)
+            item {
+                SectionSubHeader(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "مدل‌های تشخیص گفتار جریانی Vosk (سبک تا ۲.۳ گیگابایتی GigaSpeech)"
+                )
+            }
+
+            items(voskModels, key = { it.id }) { model ->
+                SpeechModelCard(
+                    model = model,
+                    isSelected = speechConfig.selectedVoskModelId == model.id,
+                    deviceCapabilities = deviceCapabilities,
+                    downloadInProgress = downloadState.isDownloading,
+                    onSelect = {
+                        onSelectSpeechModel(model)
+                        onSelectSpeechEngine(SpeechEngineType.VOSK_OFFLINE)
+                    },
+                    onDownload = { onDownloadSpeechModel(model) },
+                    onDelete = { onDeleteSpeechModel(model) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionSubHeader(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(top = 6.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = TealLight, modifier = Modifier.size(20.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = TealLight
+        )
+    }
+}
+
+@Composable
+private fun SpeechModelCard(
+    model: SpeechModelInfo,
+    isSelected: Boolean,
+    deviceCapabilities: DeviceCapabilities,
+    downloadInProgress: Boolean,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val ramWarning = deviceCapabilities.totalRamMb < model.minRecommendedRamMb
+    val sizeLabel = if (model.sizeMb >= 1000) {
+        String.format(Locale.US, "%.1f گیگابایت", model.sizeMb / 1000.0)
+    } else {
+        "${model.sizeMb} مگابایت"
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected && model.isDownloaded) SlateCardElevated else SlateCard
+        ),
+        border = BorderStroke(
+            width = if (isSelected && model.isDownloaded) 1.5.dp else 1.dp,
+            color = if (isSelected && model.isDownloaded) TealPrimary else SlateBorder
+        ),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = model.isDownloaded, onClick = onSelect)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = model.titleFa,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = model.descriptionFa,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                }
+                if (model.isDownloaded) {
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف مدل گفتار", tint = RoseError)
+                    }
+                }
+            }
+
+            if (ramWarning && !model.isDownloaded) {
+                Text(
+                    text = "توصیه سخت‌افزاری: برای رم بالای ${model.minRecommendedRamMb} مگابایت مناسب است.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberAccent
+                )
+            }
+
+            if (model.isDownloaded) {
+                val mb = model.sizeOnDiskBytes / (1024L * 1024L)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "نصب‌شده ($mb مگابایت)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = EmeraldSuccess
+                        )
+                    }
+                    Text(
+                        text = if (isSelected) "مدل فعال" else "انتخاب و فعال‌سازی",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TealLight
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onDownload,
+                    enabled = !downloadInProgress,
+                    colors = ButtonDefaults.buttonColors(containerColor = TealPrimary, contentColor = MidnightBg),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_${model.id}")
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("دانلود مدل ($sizeLabel)", fontWeight = FontWeight.Bold)
                 }
             }
         }

@@ -38,6 +38,7 @@ import com.example.model.TranslationMode
 import com.example.overlay.FloatingOverlayController
 import com.example.speech.AndroidSystemSpeechEngine
 import com.example.speech.GeminiAudioSpeechProcessor
+import com.example.speech.MoonshineSpeechProcessor
 import com.example.speech.SpeechEmission
 import com.example.speech.StreamingSpeechProcessor
 import com.example.speech.TextDeduplicator
@@ -162,7 +163,7 @@ class SubtitleForegroundService : Service() {
         super.onCreate()
         createNotificationChannel()
         val app = application as FarsiSubApp
-        translator = SmartPersianTranslator(applicationContext)
+        translator = SmartPersianTranslator(applicationContext, app.modelManager)
         overlayController = FloatingOverlayController(
             context = applicationContext,
             onHideRequested = { hideOverlayOnly() },
@@ -349,6 +350,11 @@ class SubtitleForegroundService : Service() {
                     translator.prepareOfflineModelIfNeeded()
                 }
             }
+            if (currentTranslationConfig.mode == TranslationMode.OFFLINE_NLLB_ONNX) {
+                launch(Dispatchers.IO) {
+                    translator.prepareNllbIfNeeded()
+                }
+            }
 
             val effectiveEngine = resolveEffectiveSpeechEngine(mode, speechConfig)
 
@@ -389,6 +395,48 @@ class SubtitleForegroundService : Service() {
                         return@launch
                     } catch (e: Exception) {
                         val msg = "خطا در بارگذاری مدل گفتار: ${e.localizedMessage ?: "مدل آسیب دیده است"}"
+                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
+                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
+                        stopPipelineAndService(msg)
+                        return@launch
+                    }
+                }
+                SpeechEngineType.MOONSHINE_ONNX -> {
+                    val modelDir = app.modelManager.getBestAvailableMoonshineModelDir(speechConfig.selectedMoonshineModelId)
+                    if (modelDir == null) {
+                        val msg = "مدل عصبی Moonshine ONNX نصب نشده است. از بخش «مدل‌ها» نسخه Tiny یا Base را دانلود کنید."
+                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
+                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
+                        stopPipelineAndService(msg)
+                        return@launch
+                    }
+                    if (!app.modelManager.hasEnoughRamForModel(modelDir)) {
+                        val msg = "حافظه RAM آزاد گوشی برای مدل Moonshine کافی نیست. برنامه‌های پس‌زمینه را ببندید یا از Vosk سبک استفاده کنید."
+                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
+                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
+                        stopPipelineAndService(msg)
+                        return@launch
+                    }
+                    try {
+                        ServiceStateBus.update {
+                            it.copy(status = PipelineStatus.RECOGNIZING_SPEECH, statusDetail = "در حال بارگذاری مدل عصبی Moonshine...")
+                        }
+                        MoonshineSpeechProcessor(
+                            modelDir = modelDir,
+                            scope = serviceScope,
+                            config = speechConfig,
+                            deduplicator = deduplicator
+                        ) { emission ->
+                            handleSpeechEmission(emission)
+                        }
+                    } catch (e: OutOfMemoryError) {
+                        val msg = "کمبود حافظه RAM هنگام بارگذاری Moonshine ONNX؛ از نسخه Tiny یا Vosk سبک استفاده کنید."
+                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
+                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
+                        stopPipelineAndService(msg)
+                        return@launch
+                    } catch (e: Exception) {
+                        val msg = "خطا در بارگذاری مدل Moonshine: ${e.localizedMessage ?: "فایل مدل کامل نیست"}"
                         ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
                         overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
                         stopPipelineAndService(msg)
