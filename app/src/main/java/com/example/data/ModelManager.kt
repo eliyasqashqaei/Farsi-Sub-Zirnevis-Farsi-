@@ -2,10 +2,12 @@ package com.example.data
 
 import android.app.ActivityManager
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import com.example.model.DeviceCapabilities
 import com.example.model.ModelDownloadState
+import com.example.model.ModelFileLink
 import com.example.model.SpeechModelEngineKind
 import com.example.model.SpeechModelInfo
 import com.example.speech.MoonshineSpeechProcessor
@@ -20,6 +22,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -56,6 +59,10 @@ class ModelManager(private val context: Context) {
     private val downloadsDir: File
         get() = File(context.filesDir, "model_downloads").apply { mkdirs() }
 
+    private val importRootDir: File
+        get() = (context.getExternalFilesDir("import_models")
+            ?: File(context.filesDir, "import_models")).apply { mkdirs() }
+
     private val _speechModels = MutableStateFlow<List<SpeechModelInfo>>(emptyList())
     val speechModels: StateFlow<List<SpeechModelInfo>> = _speechModels.asStateFlow()
 
@@ -88,6 +95,47 @@ class ModelManager(private val context: Context) {
         const val NLLB_HF_REPO = "Xenova/nllb-200-distilled-600M"
         const val NLLB_APPROX_SIZE_MB = 1160
 
+        val NLLB_DIRECT_LINKS = listOf(
+            ModelFileLink(
+                labelFa = "فرهنگ لغات (tokenizer.json ~۱۷MB)",
+                fileName = "tokenizer.json",
+                url = "https://huggingface.co/$NLLB_HF_REPO/resolve/main/tokenizer.json"
+            ),
+            ModelFileLink(
+                labelFa = "شبکه Encoder (کوانت‌شده ~۴۱۵MB)",
+                fileName = "encoder_model_quantized.onnx",
+                url = "https://huggingface.co/$NLLB_HF_REPO/resolve/main/onnx/encoder_model_quantized.onnx"
+            ),
+            ModelFileLink(
+                labelFa = "شبکه Decoder (کوانت‌شده ~۷۳۰MB)",
+                fileName = "decoder_model_merged_quantized.onnx",
+                url = "https://huggingface.co/$NLLB_HF_REPO/resolve/main/onnx/decoder_model_merged_quantized.onnx"
+            )
+        )
+
+        private fun moonshineLinks(repoId: String): List<ModelFileLink> = listOf(
+            ModelFileLink(
+                labelFa = "فرهنگ لغات (tokenizer.json)",
+                fileName = "tokenizer.json",
+                url = "https://huggingface.co/$repoId/resolve/main/tokenizer.json"
+            ),
+            ModelFileLink(
+                labelFa = "تنظیمات مدل (config.json)",
+                fileName = "config.json",
+                url = "https://huggingface.co/$repoId/resolve/main/config.json"
+            ),
+            ModelFileLink(
+                labelFa = "شبکه Encoder (int8)",
+                fileName = "encoder_model_int8.onnx",
+                url = "https://huggingface.co/$repoId/resolve/main/onnx/encoder_model_int8.onnx"
+            ),
+            ModelFileLink(
+                labelFa = "شبکه Decoder (merged_int8)",
+                fileName = "decoder_model_merged_int8.onnx",
+                url = "https://huggingface.co/$repoId/resolve/main/onnx/decoder_model_merged_int8.onnx"
+            )
+        )
+
         fun isValidVoskModelStructure(dir: File): Boolean {
             if (!dir.exists() || !dir.isDirectory) return false
             val hasConf = File(dir, "conf").isDirectory
@@ -106,6 +154,7 @@ class ModelManager(private val context: Context) {
             sizeMb = 55,
             downloadUrl = "https://huggingface.co/onnx-community/moonshine-tiny-ONNX",
             hfRepoId = "onnx-community/moonshine-tiny-ONNX",
+            directLinks = moonshineLinks("onnx-community/moonshine-tiny-ONNX"),
             minRecommendedRamMb = 2000
         ),
         SpeechModelInfo(
@@ -116,6 +165,7 @@ class ModelManager(private val context: Context) {
             sizeMb = 115,
             downloadUrl = "https://huggingface.co/onnx-community/moonshine-base-ONNX",
             hfRepoId = "onnx-community/moonshine-base-ONNX",
+            directLinks = moonshineLinks("onnx-community/moonshine-base-ONNX"),
             minRecommendedRamMb = 3000
         ),
         SpeechModelInfo(
@@ -125,6 +175,13 @@ class ModelManager(private val context: Context) {
             descriptionFa = "سریع، کم‌مصرف و مناسب تمام گوشی‌ها برای زیرنویس لحظه‌ای (~۴۰ مگابایت)",
             sizeMb = 40,
             downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+            directLinks = listOf(
+                ModelFileLink(
+                    labelFa = "فایل فشرده مدل (ZIP ~۴۰MB)",
+                    fileName = "vosk-model-small-en-us-0.15.zip",
+                    url = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+                )
+            ),
             minRecommendedRamMb = 1500
         ),
         SpeechModelInfo(
@@ -134,6 +191,13 @@ class ModelManager(private val context: Context) {
             descriptionFa = "دقت بالاتر در تشخیص کلمات با مصرف رم متوسط (~۱۲۸ مگابایت)",
             sizeMb = 128,
             downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip",
+            directLinks = listOf(
+                ModelFileLink(
+                    labelFa = "فایل فشرده مدل (ZIP ~۱۲۸MB)",
+                    fileName = "vosk-model-en-us-0.22-lgraph.zip",
+                    url = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip"
+                )
+            ),
             minRecommendedRamMb = 3500
         ),
         SpeechModelInfo(
@@ -143,6 +207,13 @@ class ModelManager(private val context: Context) {
             descriptionFa = "مدل بزرگ و دسکتاپ‌رده Vosk با واژگان بسیار گسترده (~۱.۸ گیگابایت • مناسب گوشی‌های ۶+ گیگ رم)",
             sizeMb = 1800,
             downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22.zip",
+            directLinks = listOf(
+                ModelFileLink(
+                    labelFa = "فایل فشرده مدل (ZIP ~۱.۸GB)",
+                    fileName = "vosk-model-en-us-0.22.zip",
+                    url = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22.zip"
+                )
+            ),
             minRecommendedRamMb = 6000
         ),
         SpeechModelInfo(
@@ -152,14 +223,36 @@ class ModelManager(private val context: Context) {
             descriptionFa = "دقیق‌ترین مدل رایگان Vosk آموزش‌دیده روی ویدیو و پادکست (~۲.۳ گیگابایت • نیازمند گوشی قوی ۶+ گیگ رم)",
             sizeMb = 2300,
             downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.42-gigaspeech.zip",
+            directLinks = listOf(
+                ModelFileLink(
+                    labelFa = "فایل فشرده مدل (ZIP ~۲.۳GB)",
+                    fileName = "vosk-model-en-us-0.42-gigaspeech.zip",
+                    url = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.42-gigaspeech.zip"
+                )
+            ),
             minRecommendedRamMb = 6000
         )
     )
 
     fun getCatalog(): List<SpeechModelInfo> = catalog
 
+    fun getModelImportDir(modelId: String): File =
+        File(importRootDir, modelId).apply { mkdirs() }
+
+    fun getImportFolderDisplayPath(modelId: String): String {
+        val dir = getModelImportDir(modelId)
+        val abs = dir.absolutePath
+        val marker = "/Android/data/"
+        val idx = abs.indexOf(marker)
+        return if (idx >= 0) abs.substring(idx + 1) else abs
+    }
+
     suspend fun refreshStatus() {
         withContext(Dispatchers.IO) {
+            // Pre-create dedicated import directories so user sees them in file managers if needed
+            catalog.forEach { getModelImportDir(it.id) }
+            getModelImportDir(NLLB_ONNX_ID)
+
             val updated = catalog.map { info ->
                 val dir = getSpeechModelDir(info)
                 val ready = when (info.engineKind) {
@@ -251,6 +344,421 @@ class ModelManager(private val context: Context) {
             downloadsDir.listFiles()?.forEach { it.deleteRecursively() }
         }
     }
+
+    // ==================== MANUAL / ADM IMPORTS (ZERO-PERMISSION SAF & FOLDER) ====================
+
+    suspend fun importVoskFromZipUri(modelInfo: SpeechModelInfo, zipUri: Uri): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (_downloadState.value.isDownloading) {
+                return@withContext Result.failure(IllegalStateException("عملیات دیگری در حال انجام است"))
+            }
+            val stagingDir = File(context.cacheDir, "${modelInfo.id}_import_zip")
+            val tempZip = File(stagingDir, "model.zip")
+            val targetDir = getModelDir(modelInfo.id)
+
+            _downloadState.value = ModelDownloadState(
+                modelId = modelInfo.id,
+                progressPercent = 15,
+                statusText = "در حال خواندن فایل زیپ از گوشی...",
+                isDownloading = true
+            )
+            try {
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
+                stagingDir.mkdirs()
+
+                SafDocumentHelper.copyUriToFile(context, zipUri, tempZip)
+                _downloadState.value = _downloadState.value.copy(
+                    progressPercent = 55,
+                    statusText = "در حال استخراج فایل‌های مدل Vosk..."
+                )
+                val extractDir = File(stagingDir, "extracted").apply { mkdirs() }
+                unzipSafely(tempZip, extractDir)
+
+                val root = locateVoskRoot(extractDir)
+                    ?: throw IllegalStateException("ساختار مدل Vosk در فایل زیپ یافت نشد (am/final.mdl و conf و graph لازم است).")
+
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                targetDir.mkdirs()
+                root.copyRecursively(targetDir, overwrite = true)
+
+                if (!isValidVoskModelStructure(targetDir)) {
+                    targetDir.deleteRecursively()
+                    throw IllegalStateException("فایل‌های مدل پس از استخراج کامل نبودند")
+                }
+
+                _downloadState.value = ModelDownloadState(
+                    modelId = null,
+                    progressPercent = 100,
+                    statusText = "مدل Vosk با موفقیت از فایل انتخابی وارد شد",
+                    isDownloading = false
+                )
+                refreshStatus()
+                Result.success(Unit)
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "خطا در وارد کردن فایل زیپ"
+                _downloadState.value = ModelDownloadState(modelId = modelInfo.id, error = msg)
+                Result.failure(e)
+            } finally {
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
+            }
+        }
+
+    suspend fun importVoskFromTreeUri(modelInfo: SpeechModelInfo, treeUri: Uri): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (_downloadState.value.isDownloading) {
+                return@withContext Result.failure(IllegalStateException("عملیات دیگری در حال انجام است"))
+            }
+            val stagingDir = File(context.cacheDir, "${modelInfo.id}_import_tree")
+            val targetDir = getModelDir(modelInfo.id)
+
+            _downloadState.value = ModelDownloadState(
+                modelId = modelInfo.id,
+                progressPercent = 15,
+                statusText = "در حال بررسی پوشه انتخابی...",
+                isDownloading = true
+            )
+            try {
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
+                stagingDir.mkdirs()
+
+                val entries = SafDocumentHelper.listTreeFiles(context, treeUri, maxDepth = 4)
+                val zipEntry = entries.firstOrNull { it.name.endsWith(".zip", ignoreCase = true) }
+                if (zipEntry != null) {
+                    val zipFile = File(stagingDir, "found.zip")
+                    SafDocumentHelper.copyUriToFile(context, zipEntry.uri, zipFile)
+                    _downloadState.value = _downloadState.value.copy(
+                        progressPercent = 55,
+                        statusText = "فایل زیپ پیدا شد؛ در حال استخراج..."
+                    )
+                    val extractDir = File(stagingDir, "extracted").apply { mkdirs() }
+                    unzipSafely(zipFile, extractDir)
+                    val root = locateVoskRoot(extractDir)
+                        ?: throw IllegalStateException("فایل زیپ داخل پوشه ساختار معتبر Vosk ندارد.")
+                    if (targetDir.exists()) targetDir.deleteRecursively()
+                    targetDir.mkdirs()
+                    root.copyRecursively(targetDir, overwrite = true)
+                } else {
+                    if (entries.isEmpty()) {
+                        throw IllegalStateException("پوشه انتخابی خالی است")
+                    }
+                    _downloadState.value = _downloadState.value.copy(
+                        progressPercent = 50,
+                        statusText = "در حال کپی فایل‌های استخراج‌شده مدل..."
+                    )
+                    entries.forEach { entry ->
+                        val dest = File(stagingDir, entry.relativePath)
+                        SafDocumentHelper.copyUriToFile(context, entry.uri, dest)
+                    }
+                    val root = locateVoskRoot(stagingDir)
+                        ?: throw IllegalStateException("در این پوشه فایل‌های Vosk (am/final.mdl، conf، graph) یا فایل .zip پیدا نشد.")
+                    if (targetDir.exists()) targetDir.deleteRecursively()
+                    targetDir.mkdirs()
+                    root.copyRecursively(targetDir, overwrite = true)
+                }
+
+                if (!isValidVoskModelStructure(targetDir)) {
+                    targetDir.deleteRecursively()
+                    throw IllegalStateException("فایل‌های Vosk کامل نیستند")
+                }
+
+                _downloadState.value = ModelDownloadState(
+                    modelId = null,
+                    progressPercent = 100,
+                    statusText = "مدل Vosk با موفقیت از پوشه وارد شد",
+                    isDownloading = false
+                )
+                refreshStatus()
+                Result.success(Unit)
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "خطا در وارد کردن پوشه"
+                _downloadState.value = ModelDownloadState(modelId = modelInfo.id, error = msg)
+                Result.failure(e)
+            } finally {
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
+            }
+        }
+
+    suspend fun importOnnxFromMultipleUris(
+        modelId: String,
+        uris: List<Uri>,
+        isMoonshine: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (_downloadState.value.isDownloading) {
+            return@withContext Result.failure(IllegalStateException("عملیات دیگری در حال انجام است"))
+        }
+        if (uris.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("هیچ فایلی انتخاب نشد"))
+        }
+
+        val stagingDir = File(context.cacheDir, "${modelId}_import_onnx")
+        val targetDir = if (isMoonshine) getMoonshineModelDir(modelId) else getNllbModelDir()
+
+        _downloadState.value = ModelDownloadState(
+            modelId = modelId,
+            progressPercent = 20,
+            statusText = "در حال خواندن و تطبیق فایل‌های انتخاب‌شده...",
+            isDownloading = true
+        )
+        try {
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+
+            if (uris.size == 1) {
+                val singleName = SafDocumentHelper.queryDisplayName(context, uris.first())
+                if (singleName.endsWith(".zip", ignoreCase = true)) {
+                    val zipFile = File(stagingDir, "bundle.zip")
+                    SafDocumentHelper.copyUriToFile(context, uris.first(), zipFile)
+                    val extractDir = File(stagingDir, "extracted").apply { mkdirs() }
+                    unzipSafely(zipFile, extractDir)
+                    installOnnxFromDirectory(extractDir, targetDir, isMoonshine)
+                    _downloadState.value = ModelDownloadState(
+                        modelId = null,
+                        progressPercent = 100,
+                        statusText = "مدل با موفقیت از فایل زیپ وارد شد",
+                        isDownloading = false
+                    )
+                    refreshStatus()
+                    return@withContext Result.success(Unit)
+                }
+            }
+
+            val rawDir = File(stagingDir, "raw").apply { mkdirs() }
+            uris.forEachIndexed { idx, uri ->
+                val name = SafDocumentHelper.queryDisplayName(context, uri)
+                _downloadState.value = _downloadState.value.copy(
+                    progressPercent = 20 + ((idx * 65) / uris.size.coerceAtLeast(1)),
+                    statusText = "در حال کپی $name..."
+                )
+                SafDocumentHelper.copyUriToFile(context, uri, File(rawDir, name))
+            }
+
+            installOnnxFromDirectory(rawDir, targetDir, isMoonshine)
+            _downloadState.value = ModelDownloadState(
+                modelId = null,
+                progressPercent = 100,
+                statusText = "مدل ONNX با موفقیت وارد و تأیید شد",
+                isDownloading = false
+            )
+            refreshStatus()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "خطا در وارد کردن فایل‌های ONNX"
+            _downloadState.value = ModelDownloadState(modelId = modelId, error = msg)
+            Result.failure(e)
+        } finally {
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+        }
+    }
+
+    suspend fun importOnnxFromTreeUri(
+        modelId: String,
+        treeUri: Uri,
+        isMoonshine: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (_downloadState.value.isDownloading) {
+            return@withContext Result.failure(IllegalStateException("عملیات دیگری در حال انجام است"))
+        }
+
+        val stagingDir = File(context.cacheDir, "${modelId}_import_onnx_tree")
+        val targetDir = if (isMoonshine) getMoonshineModelDir(modelId) else getNllbModelDir()
+
+        _downloadState.value = ModelDownloadState(
+            modelId = modelId,
+            progressPercent = 15,
+            statusText = "در حال جستجوی فایل‌های مدل داخل پوشه...",
+            isDownloading = true
+        )
+        try {
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+
+            val entries = SafDocumentHelper.listTreeFiles(context, treeUri, maxDepth = 3)
+            val relevant = entries.filter { e ->
+                val lower = e.name.lowercase()
+                lower == "tokenizer.json" || lower == "config.json" ||
+                    lower.endsWith(".onnx") || lower.endsWith(".zip")
+            }
+            if (relevant.isEmpty()) {
+                throw IllegalStateException(
+                    "در این پوشه فایل‌های tokenizer.json، encoder*.onnx و decoder*.onnx پیدا نشد."
+                )
+            }
+
+            val rawDir = File(stagingDir, "raw").apply { mkdirs() }
+            val zipEntry = relevant.firstOrNull { it.name.endsWith(".zip", ignoreCase = true) }
+            if (zipEntry != null) {
+                val zipFile = File(stagingDir, "model.zip")
+                SafDocumentHelper.copyUriToFile(context, zipEntry.uri, zipFile)
+                unzipSafely(zipFile, rawDir)
+            } else {
+                relevant.forEachIndexed { idx, entry ->
+                    _downloadState.value = _downloadState.value.copy(
+                        progressPercent = 20 + ((idx * 65) / relevant.size.coerceAtLeast(1)),
+                        statusText = "در حال خواندن ${entry.name}..."
+                    )
+                    SafDocumentHelper.copyUriToFile(context, entry.uri, File(rawDir, entry.name))
+                }
+            }
+
+            installOnnxFromDirectory(rawDir, targetDir, isMoonshine)
+            _downloadState.value = ModelDownloadState(
+                modelId = null,
+                progressPercent = 100,
+                statusText = "مدل ONNX با موفقیت از پوشه وارد شد",
+                isDownloading = false
+            )
+            refreshStatus()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "خطا در وارد کردن پوشه ONNX"
+            _downloadState.value = ModelDownloadState(modelId = modelId, error = msg)
+            Result.failure(e)
+        } finally {
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+        }
+    }
+
+    suspend fun importFromAppFolder(
+        modelId: String,
+        engineKind: SpeechModelEngineKind?,
+        isNllb: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (_downloadState.value.isDownloading) {
+            return@withContext Result.failure(IllegalStateException("عملیات دیگری در حال انجام است"))
+        }
+
+        val folder = getModelImportDir(modelId)
+        val stagingDir = File(context.cacheDir, "${modelId}_appfolder_staging")
+
+        _downloadState.value = ModelDownloadState(
+            modelId = modelId,
+            progressPercent = 20,
+            statusText = "در حال بررسی پوشه اختصاصی برنامه...",
+            isDownloading = true
+        )
+
+        try {
+            if (!folder.exists() || folder.listFiles().isNullOrEmpty()) {
+                throw IllegalStateException(
+                    "پوشه خالی است! فایل‌ها را در مسیر ${getImportFolderDisplayPath(modelId)} بریزید یا از دکمه «انتخاب از گوشی/ADM» استفاده کنید."
+                )
+            }
+
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+
+            val zipFile = folder.walkTopDown().maxDepth(3)
+                .firstOrNull { it.isFile && it.name.endsWith(".zip", ignoreCase = true) }
+
+            if (engineKind == SpeechModelEngineKind.VOSK) {
+                val targetDir = getModelDir(modelId)
+                val searchRoot = if (zipFile != null) {
+                    val ex = File(stagingDir, "extracted").apply { mkdirs() }
+                    unzipSafely(zipFile, ex)
+                    ex
+                } else {
+                    folder
+                }
+                val voskRoot = locateVoskRoot(searchRoot)
+                    ?: throw IllegalStateException("ساختار معتبر Vosk (یا فایل .zip) در پوشه برنامه پیدا نشد.")
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                targetDir.mkdirs()
+                voskRoot.copyRecursively(targetDir, overwrite = true)
+                if (!isValidVoskModelStructure(targetDir)) {
+                    targetDir.deleteRecursively()
+                    throw IllegalStateException("فایل‌های Vosk داخل پوشه کامل نیستند")
+                }
+            } else {
+                val isMoonshine = !isNllb
+                val targetDir = if (isMoonshine) getMoonshineModelDir(modelId) else getNllbModelDir()
+                val searchRoot = if (zipFile != null) {
+                    val ex = File(stagingDir, "extracted").apply { mkdirs() }
+                    unzipSafely(zipFile, ex)
+                    ex
+                } else {
+                    folder
+                }
+                installOnnxFromDirectory(searchRoot, targetDir, isMoonshine)
+            }
+
+            _downloadState.value = ModelDownloadState(
+                modelId = null,
+                progressPercent = 100,
+                statusText = "مدل با موفقیت از پوشه برنامه نصب شد",
+                isDownloading = false
+            )
+            refreshStatus()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "خطا در خواندن پوشه برنامه"
+            _downloadState.value = ModelDownloadState(modelId = modelId, error = msg)
+            Result.failure(e)
+        } finally {
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+        }
+    }
+
+    private fun installOnnxFromDirectory(
+        sourceRoot: File,
+        targetDir: File,
+        isMoonshine: Boolean
+    ) {
+        val allFiles = sourceRoot.walkTopDown().maxDepth(4).filter { it.isFile }.toList()
+        val tokenizerFile = allFiles.firstOrNull { it.name.equals("tokenizer.json", ignoreCase = true) }
+            ?: throw IllegalStateException("فایل tokenizer.json پیدا نشد (هر ۳ فایل tokenizer.json، encoder و decoder لازم هستند).")
+
+        val encoderFile = allFiles
+            .filter { it.name.endsWith(".onnx", ignoreCase = true) && it.name.contains("encoder", ignoreCase = true) }
+            .sortedByDescending { nameScore(it.name) }
+            .firstOrNull()
+            ?: allFiles.firstOrNull { it.name.equals("encoder.onnx", ignoreCase = true) }
+            ?: throw IllegalStateException("فایل encoder (.onnx) پیدا نشد.")
+
+        val decoderFile = allFiles
+            .filter { it.name.endsWith(".onnx", ignoreCase = true) && it.name.contains("decoder", ignoreCase = true) }
+            .sortedByDescending { nameScore(it.name) + if (it.name.contains("merged", ignoreCase = true)) 10 else 0 }
+            .firstOrNull()
+            ?: allFiles.firstOrNull { it.name.equals("decoder.onnx", ignoreCase = true) }
+            ?: throw IllegalStateException("فایل decoder (.onnx) پیدا نشد.")
+
+        val configFile = allFiles.firstOrNull { it.name.equals("config.json", ignoreCase = true) }
+
+        val prepared = File(context.cacheDir, "${targetDir.name}_verify").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        try {
+            tokenizerFile.copyTo(File(prepared, "tokenizer.json"), overwrite = true)
+            encoderFile.copyTo(File(prepared, "encoder.onnx"), overwrite = true)
+            decoderFile.copyTo(File(prepared, "decoder.onnx"), overwrite = true)
+            configFile?.copyTo(File(prepared, "config.json"), overwrite = true)
+
+            val valid = if (isMoonshine) {
+                MoonshineSpeechProcessor.isValidModelDir(prepared)
+            } else {
+                NllbOnnxTranslator.isValidModelDir(prepared)
+            }
+            if (!valid) {
+                throw IllegalStateException("فایل‌های انتخاب‌شده ناقص هستند (حجم یکی از فایل‌ها صفر یا بسیار کم است).")
+            }
+
+            if (targetDir.exists()) targetDir.deleteRecursively()
+            targetDir.mkdirs()
+            prepared.copyRecursively(targetDir, overwrite = true)
+        } finally {
+            prepared.deleteRecursively()
+        }
+    }
+
+    private fun nameScore(name: String): Int {
+        val lower = name.lowercase()
+        var score = 0
+        if (lower.contains("quantized") || lower.contains("int8") || lower.contains("uint8")) score += 5
+        if (lower.contains("q4") || lower.contains("bnb4")) score += 2
+        return score
+    }
+
+    // ==================== DIRECT IN-APP RESUMABLE DOWNLOADS ====================
 
     suspend fun downloadSpeechModel(modelInfo: SpeechModelInfo): Result<Unit> {
         return when (modelInfo.engineKind) {
@@ -388,7 +896,7 @@ class ModelManager(private val context: Context) {
                 progressPercent = 0,
                 statusText = "",
                 isDownloading = false,
-                error = "دانلود متوقف شد. برای ادامه از همین نقطه دوباره دکمه دانلود را بزنید."
+                error = "دانلود متوقف شد. می‌توانید ادامه دهید یا با ADM لینک را دانلود و وارد کنید."
             )
             Result.failure(e)
         } catch (e: Exception) {
@@ -466,6 +974,8 @@ class ModelManager(private val context: Context) {
                 if (readyMarker.exists() && cachedFile.isFile && cachedFile.length() > 100L) {
                     cachedFile.copyTo(destFile, overwrite = true)
                     continue
+                } else {
+                    readyMarker.delete()
                 }
 
                 val url = "https://huggingface.co/$repoId/resolve/main/${spec.remotePath}"
@@ -518,7 +1028,7 @@ class ModelManager(private val context: Context) {
                 progressPercent = 0,
                 statusText = "",
                 isDownloading = false,
-                error = "دانلود متوقف شد. برای ادامه از همین بخش، دوباره دکمه دانلود را بزنید."
+                error = "دانلود متوقف شد. برای ادامه دکمه دانلود را بزنید یا لینک‌ها را برای ADM کپی کنید."
             )
             Result.failure(e)
         } catch (e: Exception) {
@@ -529,7 +1039,7 @@ class ModelManager(private val context: Context) {
                 progressPercent = 0,
                 statusText = "",
                 isDownloading = false,
-                error = "$msg (بخش‌های دانلودشده ذخیره شدند)"
+                error = "$msg (می‌توانید لینک‌ها را کپی و با ADM دانلود کنید)"
             )
             Result.failure(e)
         } finally {
@@ -551,8 +1061,16 @@ class ModelManager(private val context: Context) {
     )
 
     private fun resolveOnnxPathsFromHfTree(repoId: String): Pair<String, String> {
-        val defaultEnc = "onnx/encoder_model_quantized.onnx"
-        val defaultDec = "onnx/decoder_model_merged_quantized.onnx"
+        val defaultEnc = if (repoId.contains("moonshine", ignoreCase = true)) {
+            "onnx/encoder_model_int8.onnx"
+        } else {
+            "onnx/encoder_model_quantized.onnx"
+        }
+        val defaultDec = if (repoId.contains("moonshine", ignoreCase = true)) {
+            "onnx/decoder_model_merged_int8.onnx"
+        } else {
+            "onnx/decoder_model_merged_quantized.onnx"
+        }
 
         return try {
             val treeUrl = "https://huggingface.co/api/models/$repoId/tree/main/onnx"
@@ -623,11 +1141,19 @@ class ModelManager(private val context: Context) {
         activeCall = call
 
         call.execute().use { response ->
-            val isResumed = response.code == 206 && existingBytes > 0L
-            if (!response.isSuccessful && response.code != 206) {
-                if (response.code == 416 && existingBytes > 0L) {
+            if (response.code == 416 && existingBytes > 0L) {
+                val contentRange = response.header("Content-Range")
+                val expectedTotal = contentRange?.substringAfter('/')?.toLongOrNull()
+                if (expectedTotal != null && expectedTotal == existingBytes) {
                     return
                 }
+                // Corrupt/mismatched partial file; reset and retry cleanly once
+                partFile.delete()
+                throw IOException("بخش ذخیره‌شده $label با سرور هم‌خوانی نداشت؛ لطفاً دوباره دانلود را بزنید.")
+            }
+
+            val isResumed = response.code == 206 && existingBytes > 0L
+            if (!response.isSuccessful && response.code != 206) {
                 throw IllegalStateException("خطای سرور دانلود برای $label (کد ${response.code})")
             }
 
@@ -662,6 +1188,13 @@ class ModelManager(private val context: Context) {
                         )
                     }
                 }
+            }
+
+            // Strictly verify no mid-stream TCP truncation occurred
+            if (totalBytes > 0L && downloadedBytes < totalBytes) {
+                val mbDone = downloadedBytes / (1024L * 1024L)
+                val mbTotal = totalBytes / (1024L * 1024L)
+                throw IOException("ارتباط اینترنت وسط دانلود $label قطع شد ($mbDone از $mbTotal مگابایت).")
             }
         }
     }
@@ -710,6 +1243,10 @@ class ModelManager(private val context: Context) {
         val children = dir.listFiles()?.filter { it.isDirectory } ?: return null
         for (child in children) {
             if (isValidVoskModelStructure(child)) return child
+            val grandChildren = child.listFiles()?.filter { it.isDirectory }.orEmpty()
+            for (gc in grandChildren) {
+                if (isValidVoskModelStructure(gc)) return gc
+            }
         }
         return null
     }

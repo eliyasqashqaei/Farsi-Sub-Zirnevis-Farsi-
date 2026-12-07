@@ -264,7 +264,7 @@ class GeminiAudioSpeechProcessor(
         if (apiKeyProvider().isBlank() && !hasFirebaseApp()) {
             fatalStopped.set(true)
             onFatalError(
-                "موتور صوتی Gemini نیاز به کلید API دارد. لطفاً در تب «مدل‌ها» موتور گفتار را روی «Vosk آفلاین» بگذارید یا کلید رایگان Gemini وارد کنید."
+                "موتور صوتی آنلاین Gemini نیاز به کلید API دارد. برای استفاده رایگان بدون کلید، موتور گفتار را روی Vosk یا Moonshine و ترجمه را روی «آنلاین رایگان» بگذارید."
             )
         }
     }
@@ -325,7 +325,9 @@ class GeminiAudioSpeechProcessor(
                     return@launch
                 }
 
-                val json = JSONObject(raw)
+                val jsonText = extractJsonObject(raw)
+                if (jsonText.isBlank()) return@launch
+                val json = JSONObject(jsonText)
                 val rawEn = json.optString("english", "")
                 val en = deduplicator.shouldEmitFinal(rawEn, config.antiRepeatEnabled)
                 val normalizedEn = if (!en.isNullOrBlank()) {
@@ -347,11 +349,13 @@ class GeminiAudioSpeechProcessor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Gemini audio processing error", e)
+            } catch (e: GeminiAuthException) {
+                Log.e(TAG, "Gemini audio auth/key error", e)
                 if (fatalStopped.compareAndSet(false, true)) {
-                    onFatalError("خطا در سرویس صوتی آنلاین: ${e.localizedMessage ?: "بررسی اینترنت یا کلید API"}")
+                    onFatalError(e.message ?: "خطای کلید API جمنای")
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Transient Gemini chunk error (continuing capture)", e)
             } finally {
                 inFlight.set(false)
             }
@@ -398,7 +402,12 @@ class GeminiAudioSpeechProcessor(
                     val errMsg = runCatching {
                         JSONObject(body).optJSONObject("error")?.optString("message")
                     }.getOrNull()
-                    throw IllegalStateException("خطای کلید Gemini (کد ${response.code}): ${errMsg ?: "نامشخص"}")
+                    if (response.code == 400 || response.code == 401 || response.code == 403) {
+                        throw GeminiAuthException(
+                            "خطای کلید Gemini (کد ${response.code}): ${errMsg ?: "کلید API یا دسترسی منطقه را بررسی کنید"}"
+                        )
+                    }
+                    throw IllegalStateException("خطای موقت سرویس Gemini (کد ${response.code}): ${errMsg ?: "نامشخص"}")
                 }
                 val root = JSONObject(body)
                 root.optJSONArray("candidates")
@@ -411,6 +420,18 @@ class GeminiAudioSpeechProcessor(
             }
         }
     }
+
+    private fun extractJsonObject(raw: String): String {
+        val cleaned = raw
+            .replace("```json", "", ignoreCase = true)
+            .replace("```", "")
+            .trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        return if (start >= 0 && end > start) cleaned.substring(start, end + 1) else ""
+    }
+
+    private class GeminiAuthException(message: String) : IllegalStateException(message)
 
     override suspend fun flush() {
         if (!fatalStopped.get() && voicedFramesCount >= 2 && pcmBuffer.size() >= 8000 && !inFlight.get()) {

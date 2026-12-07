@@ -392,6 +392,7 @@ fun FarsiSubRoot(
                             downloadState = downloadState,
                             deviceCapabilities = deviceCapabilities,
                             testState = testState,
+                            getImportFolderPath = viewModel::getImportFolderPath,
                             onSelectSpeechEngine = viewModel::setSpeechEngine,
                             onSelectSpeechModel = viewModel::selectSpeechModel,
                             onVadSensitivityChanged = viewModel::setVadSensitivity,
@@ -407,6 +408,11 @@ fun FarsiSubRoot(
                             onDeleteMlKitPersian = viewModel::deleteMlKitPersian,
                             onDownloadNllbOnnx = viewModel::downloadNllbOnnx,
                             onDeleteNllbOnnx = viewModel::deleteNllbOnnx,
+                            onImportVoskZip = viewModel::importVoskZip,
+                            onImportVoskFolder = viewModel::importVoskFolder,
+                            onImportOnnxFiles = viewModel::importOnnxFiles,
+                            onImportOnnxFolder = viewModel::importOnnxFolder,
+                            onImportFromAppFolder = viewModel::importFromAppFolder,
                             onTestTranslate = viewModel::testTranslate
                         )
                     }

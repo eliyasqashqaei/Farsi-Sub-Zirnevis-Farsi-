@@ -3,6 +3,7 @@ package com.example.viewmodel
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -258,6 +259,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteNllbOnnx() {
         viewModelScope.launch {
             modelManager.deleteNllbOnnxModel()
+        }
+    }
+
+    fun getImportFolderPath(modelId: String): String =
+        modelManager.getImportFolderDisplayPath(modelId)
+
+    fun importVoskZip(modelInfo: SpeechModelInfo, zipUri: Uri) {
+        viewModelScope.launch {
+            val res = modelManager.importVoskFromZipUri(modelInfo, zipUri)
+            if (res.isSuccess) {
+                settingsRepo.updateSpeechConfig { it.copy(selectedVoskModelId = modelInfo.id) }
+            }
+        }
+    }
+
+    fun importVoskFolder(modelInfo: SpeechModelInfo, treeUri: Uri) {
+        viewModelScope.launch {
+            val res = modelManager.importVoskFromTreeUri(modelInfo, treeUri)
+            if (res.isSuccess) {
+                settingsRepo.updateSpeechConfig { it.copy(selectedVoskModelId = modelInfo.id) }
+            }
+        }
+    }
+
+    fun importOnnxFiles(modelId: String, uris: List<Uri>, isMoonshine: Boolean) {
+        viewModelScope.launch {
+            val res = modelManager.importOnnxFromMultipleUris(modelId, uris, isMoonshine)
+            if (res.isSuccess && isMoonshine) {
+                settingsRepo.updateSpeechConfig { it.copy(selectedMoonshineModelId = modelId) }
+            }
+        }
+    }
+
+    fun importOnnxFolder(modelId: String, treeUri: Uri, isMoonshine: Boolean) {
+        viewModelScope.launch {
+            val res = modelManager.importOnnxFromTreeUri(modelId, treeUri, isMoonshine)
+            if (res.isSuccess && isMoonshine) {
+                settingsRepo.updateSpeechConfig { it.copy(selectedMoonshineModelId = modelId) }
+            }
+        }
+    }
+
+    fun importFromAppFolder(modelId: String, engineKind: SpeechModelEngineKind?, isNllb: Boolean) {
+        viewModelScope.launch {
+            val res = modelManager.importFromAppFolder(modelId, engineKind, isNllb)
+            if (res.isSuccess) {
+                when (engineKind) {
+                    SpeechModelEngineKind.VOSK ->
+                        settingsRepo.updateSpeechConfig { it.copy(selectedVoskModelId = modelId) }
+                    SpeechModelEngineKind.MOONSHINE ->
+                        settingsRepo.updateSpeechConfig { it.copy(selectedMoonshineModelId = modelId) }
+                    null -> Unit
+                }
+            }
         }
     }
 

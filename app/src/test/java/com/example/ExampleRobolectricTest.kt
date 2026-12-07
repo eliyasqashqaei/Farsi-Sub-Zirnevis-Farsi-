@@ -49,13 +49,24 @@ class ExampleRobolectricTest {
     @Test
     fun catalogIncludesMoonshineVoskLargeAndGigaSpeech() {
         val app = ApplicationProvider.getApplicationContext<FarsiSubApp>()
-        val ids = app.modelManager.getCatalog().map { it.id }.toSet()
+        val catalog = app.modelManager.getCatalog()
+        val ids = catalog.map { it.id }.toSet()
         assertTrue("moonshine-tiny-en" in ids)
         assertTrue("moonshine-base-en" in ids)
         assertTrue("vosk-model-small-en-us-0.15" in ids)
         assertTrue("vosk-model-en-us-0.22-lgraph" in ids)
         assertTrue("vosk-model-en-us-0.22" in ids)
         assertTrue("vosk-model-en-us-0.42-gigaspeech" in ids)
+
+        assertTrue(catalog.all { it.directLinks.isNotEmpty() })
+        assertEquals(3, com.example.data.ModelManager.NLLB_DIRECT_LINKS.size)
+
+        val importDir = app.modelManager.getModelImportDir("vosk-model-small-en-us-0.15")
+        assertTrue(importDir.exists() && importDir.isDirectory)
+        assertTrue(
+            app.modelManager.getImportFolderDisplayPath("vosk-model-small-en-us-0.15")
+                .contains("import_models/vosk-model-small-en-us-0.15")
+        )
     }
 
     @Test

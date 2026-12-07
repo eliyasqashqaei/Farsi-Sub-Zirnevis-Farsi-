@@ -141,6 +141,12 @@ enum class SpeechModelEngineKind(val labelFa: String) {
     MOONSHINE("Moonshine ONNX (جدید)")
 }
 
+data class ModelFileLink(
+    val labelFa: String,
+    val fileName: String,
+    val url: String
+)
+
 data class SpeechModelInfo(
     val id: String,
     val engineKind: SpeechModelEngineKind = SpeechModelEngineKind.VOSK,
@@ -149,6 +155,7 @@ data class SpeechModelInfo(
     val sizeMb: Int,
     val downloadUrl: String,
     val hfRepoId: String? = null,
+    val directLinks: List<ModelFileLink> = emptyList(),
     val minRecommendedRamMb: Int,
     val isDownloaded: Boolean = false,
     val sizeOnDiskBytes: Long = 0L

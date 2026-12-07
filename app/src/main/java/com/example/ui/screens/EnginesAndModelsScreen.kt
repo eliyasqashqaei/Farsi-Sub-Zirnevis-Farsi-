@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,12 +29,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -49,19 +65,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.ModelManager
 import com.example.model.DeviceCapabilities
 import com.example.model.ModelDownloadState
+import com.example.model.ModelFileLink
 import com.example.model.SpeechConfig
 import com.example.model.SpeechEngineType
 import com.example.model.SpeechModelEngineKind
@@ -84,6 +104,13 @@ import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.TranslationTestUiState
 import java.util.Locale
 
+private data class PendingImportTarget(
+    val modelId: String,
+    val speechModel: SpeechModelInfo? = null,
+    val isMoonshine: Boolean = false,
+    val isNllb: Boolean = false
+)
+
 @Composable
 fun EnginesAndModelsScreen(
     speechConfig: SpeechConfig,
@@ -95,6 +122,7 @@ fun EnginesAndModelsScreen(
     downloadState: ModelDownloadState,
     deviceCapabilities: DeviceCapabilities,
     testState: TranslationTestUiState,
+    getImportFolderPath: (String) -> String,
     onSelectSpeechEngine: (SpeechEngineType) -> Unit,
     onSelectSpeechModel: (SpeechModelInfo) -> Unit,
     onVadSensitivityChanged: (Float) -> Unit,
@@ -110,14 +138,68 @@ fun EnginesAndModelsScreen(
     onDeleteMlKitPersian: () -> Unit,
     onDownloadNllbOnnx: () -> Unit,
     onDeleteNllbOnnx: () -> Unit,
+    onImportVoskZip: (SpeechModelInfo, Uri) -> Unit,
+    onImportVoskFolder: (SpeechModelInfo, Uri) -> Unit,
+    onImportOnnxFiles: (modelId: String, uris: List<Uri>, isMoonshine: Boolean) -> Unit,
+    onImportOnnxFolder: (modelId: String, treeUri: Uri, isMoonshine: Boolean) -> Unit,
+    onImportFromAppFolder: (modelId: String, engineKind: SpeechModelEngineKind?, isNllb: Boolean) -> Unit,
     onTestTranslate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var testInput by rememberSaveable {
         mutableStateOf("Hello everyone, welcome to this live tutorial on Android audio processing!")
     }
     var apiKeyDraft by rememberSaveable(translationConfig.geminiApiKey) {
         mutableStateOf(translationConfig.geminiApiKey)
+    }
+
+    var pendingTarget by remember { mutableStateOf<PendingImportTarget?>(null) }
+
+    val pickVoskZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = pendingTarget
+        pendingTarget = null
+        if (uri != null && target?.speechModel != null) {
+            onImportVoskZip(target.speechModel, uri)
+        }
+    }
+
+    val pickVoskFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val target = pendingTarget
+        pendingTarget = null
+        if (treeUri != null && target?.speechModel != null) {
+            onImportVoskFolder(target.speechModel, treeUri)
+        }
+    }
+
+    val pickOnnxFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val target = pendingTarget
+        pendingTarget = null
+        if (uris.isNotEmpty() && target != null) {
+            onImportOnnxFiles(target.modelId, uris, target.isMoonshine)
+        }
+    }
+
+    val pickOnnxFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val target = pendingTarget
+        pendingTarget = null
+        if (treeUri != null && target != null) {
+            onImportOnnxFolder(target.modelId, treeUri, target.isMoonshine)
+        }
+    }
+
+    fun copyTextToClipboard(label: String, text: String, toastMessage: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
     }
 
     val moonshineModels = speechModels.filter { it.engineKind == SpeechModelEngineKind.MOONSHINE }
@@ -177,7 +259,7 @@ fun EnginesAndModelsScreen(
                         )
                         if (deviceCapabilities.isLowRamDevice) {
                             Text(
-                                text = "پیشنهاد روی این گوشی: مدل‌های سبک Vosk (۴۰MB)، Moonshine Tiny (۵۵MB) و ML Kit (۳۰MB). مدل‌های سنگین‌تر ۱ تا ۲.۳ گیگابایتی برای گوشی‌های جدیدتر و قوی‌تر نیز در لیست پایین آماده دانلود هستند.",
+                                text = "پیشنهاد روی این گوشی: مدل‌های سبک Vosk (۴۰MB)، Moonshine Tiny (۵۵MB) و ML Kit (۳۰MB). مدل‌های سنگین‌تر را می‌توانید با ADM دانلود و به برنامه معرفی کنید.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AmberAccent
                             )
@@ -329,7 +411,7 @@ fun EnginesAndModelsScreen(
                             speechConfig.engineType == SpeechEngineType.GEMINI_AUDIO_ONLINE
                         ) {
                             Text(
-                                text = "کلید API جمنای (اختیاری • فقط روی همین گوشی ذخیره می‌شود)",
+                                text = "کلید API جمنای (فقط روی همین گوشی ذخیره می‌شود)",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = TealLight
                             )
@@ -348,8 +430,15 @@ fun EnginesAndModelsScreen(
                                         .testTag("gemini_api_key_input")
                                 )
                             }
+                            if (translationConfig.geminiApiKey.isNotBlank()) {
+                                Text(
+                                    text = "کلید در تنظیمات ذخیره شد (${translationConfig.geminiApiKey.length} کاراکتر).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldSuccess
+                                )
+                            }
                             Text(
-                                text = "اگر کلید ندارید، گزینه «آنلاین سریع و رایگان» بدون هیچ کلیدی با کیفیت بالا کار می‌کند.",
+                                text = "نکته: برای استفاده آنلاین بدون کلید، موتور گفتار را روی Vosk یا Moonshine و ترجمه را روی «آنلاین سریع و رایگان» بگذارید. موتور صوتی Gemini فقط با کلید API معتبر کار می‌کند.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )
@@ -433,13 +522,17 @@ fun EnginesAndModelsScreen(
                 }
             }
 
-            // Model Manager Section
+            // Model Manager Section + ADM Guide
             item {
                 Text(
-                    text = "مدیریت و دانلود مدل‌های آفلاین (رایگان)",
+                    text = "مدیریت، دانلود با ADM و نصب دستی مدل‌ها",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
+            }
+
+            item {
+                ManualImportGuideCard()
             }
 
             if (downloadState.isDownloading || !downloadState.error.isNullOrBlank()) {
@@ -561,6 +654,7 @@ fun EnginesAndModelsScreen(
             // NLLB-200 ONNX Advanced Offline Translation Card
             item {
                 val nllbRamWarn = deviceCapabilities.totalRamMb < 6000L
+                val nllbImportPath = remember { getImportFolderPath(ModelManager.NLLB_ONNX_ID) }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SlateCard),
                     border = BorderStroke(1.dp, if (isNllbReady) EmeraldSuccess.copy(alpha = 0.5f) else SlateBorder),
@@ -627,9 +721,38 @@ fun EnginesAndModelsScreen(
                             ) {
                                 Icon(Icons.Rounded.Download, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("دانلود مدل پیشرفته NLLB-200 (~۱.۱ گیگابایت)", fontWeight = FontWeight.Bold)
+                                Text("دانلود مستقیم داخل برنامه (~۱.۱ گیگابایت)", fontWeight = FontWeight.Bold)
                             }
                         }
+
+                        AdmLinksAndImportPanel(
+                            modelId = ModelManager.NLLB_ONNX_ID,
+                            directLinks = ModelManager.NLLB_DIRECT_LINKS,
+                            importFolderPath = nllbImportPath,
+                            isVoskZip = false,
+                            busy = downloadState.isDownloading,
+                            defaultExpanded = downloadState.error != null && downloadState.modelId == ModelManager.NLLB_ONNX_ID,
+                            onCopyText = { label, value, msg -> copyTextToClipboard(label, value, msg) },
+                            onPickZipOrFiles = {
+                                pendingTarget = PendingImportTarget(
+                                    modelId = ModelManager.NLLB_ONNX_ID,
+                                    isMoonshine = false,
+                                    isNllb = true
+                                )
+                                pickOnnxFilesLauncher.launch(arrayOf("*/*"))
+                            },
+                            onPickFolder = {
+                                pendingTarget = PendingImportTarget(
+                                    modelId = ModelManager.NLLB_ONNX_ID,
+                                    isMoonshine = false,
+                                    isNllb = true
+                                )
+                                pickOnnxFolderLauncher.launch(null)
+                            },
+                            onScanAppFolder = {
+                                onImportFromAppFolder(ModelManager.NLLB_ONNX_ID, null, true)
+                            }
+                        )
                     }
                 }
             }
@@ -648,12 +771,34 @@ fun EnginesAndModelsScreen(
                     isSelected = speechConfig.selectedMoonshineModelId == model.id,
                     deviceCapabilities = deviceCapabilities,
                     downloadInProgress = downloadState.isDownloading,
+                    hasDownloadError = downloadState.error != null && downloadState.modelId == model.id,
+                    importFolderPath = getImportFolderPath(model.id),
                     onSelect = {
                         onSelectSpeechModel(model)
                         onSelectSpeechEngine(SpeechEngineType.MOONSHINE_ONNX)
                     },
                     onDownload = { onDownloadSpeechModel(model) },
-                    onDelete = { onDeleteSpeechModel(model) }
+                    onDelete = { onDeleteSpeechModel(model) },
+                    onCopyText = { label, value, msg -> copyTextToClipboard(label, value, msg) },
+                    onPickZipOrFiles = {
+                        pendingTarget = PendingImportTarget(
+                            modelId = model.id,
+                            speechModel = model,
+                            isMoonshine = true
+                        )
+                        pickOnnxFilesLauncher.launch(arrayOf("*/*"))
+                    },
+                    onPickFolder = {
+                        pendingTarget = PendingImportTarget(
+                            modelId = model.id,
+                            speechModel = model,
+                            isMoonshine = true
+                        )
+                        pickOnnxFolderLauncher.launch(null)
+                    },
+                    onScanAppFolder = {
+                        onImportFromAppFolder(model.id, SpeechModelEngineKind.MOONSHINE, false)
+                    }
                 )
             }
 
@@ -671,13 +816,98 @@ fun EnginesAndModelsScreen(
                     isSelected = speechConfig.selectedVoskModelId == model.id,
                     deviceCapabilities = deviceCapabilities,
                     downloadInProgress = downloadState.isDownloading,
+                    hasDownloadError = downloadState.error != null && downloadState.modelId == model.id,
+                    importFolderPath = getImportFolderPath(model.id),
                     onSelect = {
                         onSelectSpeechModel(model)
                         onSelectSpeechEngine(SpeechEngineType.VOSK_OFFLINE)
                     },
                     onDownload = { onDownloadSpeechModel(model) },
-                    onDelete = { onDeleteSpeechModel(model) }
+                    onDelete = { onDeleteSpeechModel(model) },
+                    onCopyText = { label, value, msg -> copyTextToClipboard(label, value, msg) },
+                    onPickZipOrFiles = {
+                        pendingTarget = PendingImportTarget(
+                            modelId = model.id,
+                            speechModel = model,
+                            isMoonshine = false
+                        )
+                        pickVoskZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                    },
+                    onPickFolder = {
+                        pendingTarget = PendingImportTarget(
+                            modelId = model.id,
+                            speechModel = model,
+                            isMoonshine = false
+                        )
+                        pickVoskFolderLauncher.launch(null)
+                    },
+                    onScanAppFolder = {
+                        onImportFromAppFolder(model.id, SpeechModelEngineKind.VOSK, false)
+                    }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualImportGuideCard() {
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCardElevated),
+        border = BorderStroke(1.dp, TealPrimary.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Info, contentDescription = null, tint = TealLight)
+                    Text(
+                        text = "راهنمای دانلود پرسرعت با ADM و معرفی فایل به برنامه",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TealLight
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "بستن راهنما" else "باز کردن راهنما",
+                    tint = TealLight
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "۱. برای مدل‌های Vosk (زیپ): زیر کارت مدل روی بخش «لینک مستقیم ADM و نصب دستی» بزنید، آیکون کپی کنار لینک `.zip` را لمس کنید و در ADM دانلود نمایید. نیاز به استخراج (Extract) نیست! با دکمه «انتخاب فایل زیپ» فایل دانلودشده را مستقیماً به برنامه بدهید (یا اگر استخراج کردید، پوشه اصلی که داخلش پوشه‌های am و conf و graph است را با «انتخاب پوشه» بدهید).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "۲. برای مدل‌های Moonshine و NLLB-200 (چند فایلی): روی دکمه «کپی همه لینک‌ها برای ADM» (یا آیکون کپی کنار هر فایل) بزنید تا هر ۳ تا ۴ فایل (`tokenizer.json`، `encoder*.onnx`، `decoder*.onnx`) با ADM داخل یک پوشه دانلود شوند. سپس یا کل آن پوشه را با «انتخاب پوشه» معرفی کنید، یا فایل‌ها را همزمان با «انتخاب چند فایل» بدهید.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "۳. پوشه اختصاصی داخل برنامه: برای هر مدل مسیر اختصاصی خودش زیر کارت نمایش داده می‌شود (`import_models/<نام مدل>`). چه فایل `.zip` را داخلش بگذارید و چه فایل‌های استخراج‌شده را، با زدن «خواندن از پوشه برنامه» خودکار نصب می‌شود.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
             }
         }
     }
@@ -709,9 +939,15 @@ private fun SpeechModelCard(
     isSelected: Boolean,
     deviceCapabilities: DeviceCapabilities,
     downloadInProgress: Boolean,
+    hasDownloadError: Boolean,
+    importFolderPath: String,
     onSelect: () -> Unit,
     onDownload: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onCopyText: (label: String, text: String, toastMessage: String) -> Unit,
+    onPickZipOrFiles: () -> Unit,
+    onPickFolder: () -> Unit,
+    onScanAppFolder: () -> Unit
 ) {
     val ramWarning = deviceCapabilities.totalRamMb < model.minRecommendedRamMb
     val sizeLabel = if (model.sizeMb >= 1000) {
@@ -804,7 +1040,251 @@ private fun SpeechModelCard(
                 ) {
                     Icon(Icons.Rounded.Download, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("دانلود مدل ($sizeLabel)", fontWeight = FontWeight.Bold)
+                    Text("دانلود مستقیم ($sizeLabel)", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            AdmLinksAndImportPanel(
+                modelId = model.id,
+                directLinks = model.directLinks,
+                importFolderPath = importFolderPath,
+                isVoskZip = model.engineKind == SpeechModelEngineKind.VOSK,
+                busy = downloadInProgress,
+                defaultExpanded = hasDownloadError,
+                onCopyText = onCopyText,
+                onPickZipOrFiles = onPickZipOrFiles,
+                onPickFolder = onPickFolder,
+                onScanAppFolder = onScanAppFolder
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdmLinksAndImportPanel(
+    modelId: String,
+    directLinks: List<ModelFileLink>,
+    importFolderPath: String,
+    isVoskZip: Boolean,
+    busy: Boolean,
+    defaultExpanded: Boolean,
+    onCopyText: (label: String, text: String, toastMessage: String) -> Unit,
+    onPickZipOrFiles: () -> Unit,
+    onPickFolder: () -> Unit,
+    onScanAppFolder: () -> Unit
+) {
+    var expanded by rememberSaveable(modelId) { mutableStateOf(defaultExpanded) }
+    if (defaultExpanded && !expanded) {
+        expanded = true
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(SlateCardElevated.copy(alpha = 0.6f))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "لینک مستقیم ADM و وارد کردن دستی فایل",
+                style = MaterialTheme.typography.labelLarge,
+                color = TealLight,
+                fontWeight = FontWeight.Bold
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "بستن" else "باز کردن",
+                tint = TealLight
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (directLinks.size > 1) {
+                    OutlinedButton(
+                        onClick = {
+                            val allUrls = directLinks.joinToString("\n") { it.url }
+                            onCopyText(
+                                "FarsiSub ADM Batch",
+                                allUrls,
+                                "همه ${directLinks.size} لینک کپی شدند؛ در ADM بخش Import/Batch Paste کنید"
+                            )
+                        },
+                        border = BorderStroke(1.dp, TealPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("copy_all_links_$modelId")
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = TealLight, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("کپی همه لینک‌ها (${directLinks.size} فایل) برای ADM", color = TealLight)
+                    }
+                }
+
+                directLinks.forEachIndexed { idx, link ->
+                    Surface(
+                        color = MidnightBg.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SlateBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = link.labelFa,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TealLight
+                                )
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = link.url,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = SpaceGroteskFontFamily),
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    onCopyText(
+                                        link.fileName,
+                                        link.url,
+                                        "لینک ${link.fileName} کپی شد"
+                                    )
+                                },
+                                modifier = Modifier.testTag("copy_link_${modelId}_$idx")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "کپی لینک ${link.fileName}",
+                                    tint = TealLight
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Import action buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onPickZipOrFiles,
+                        enabled = !busy,
+                        border = BorderStroke(1.dp, TealPrimary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_files_$modelId")
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = TealLight, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isVoskZip) "انتخاب فایل زیپ" else "انتخاب چند فایل",
+                            color = TealLight,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onPickFolder,
+                        enabled = !busy,
+                        border = BorderStroke(1.dp, TealPrimary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_folder_$modelId")
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = TealLight, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "انتخاب پوشه",
+                            color = TealLight,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Dedicated in-app import folder row + copy path + scan
+                Surface(
+                    color = MidnightBg.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SlateBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isVoskZip) {
+                                        "پوشه اختصاصی برنامه (فایل .zip یا پوشه اکسترکت‌شده را اینجا بگذارید):"
+                                    } else {
+                                        "پوشه اختصاصی برنامه (فایل‌های دانلودشده را اینجا بگذارید):"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextPrimary
+                                )
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = importFolderPath,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = SpaceGroteskFontFamily),
+                                        color = TextSecondary,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    onCopyText(
+                                        "FarsiSub Import Folder",
+                                        importFolderPath,
+                                        "مسیر پوشه کپی شد"
+                                    )
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "کپی مسیر پوشه",
+                                    tint = TealLight
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onScanAppFolder,
+                            enabled = !busy,
+                            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("scan_app_folder_$modelId")
+                        ) {
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("خواندن و نصب از پوشه برنامه", color = EmeraldSuccess)
+                        }
+                    }
                 }
             }
         }

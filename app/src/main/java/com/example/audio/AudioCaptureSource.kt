@@ -10,6 +10,7 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
+import kotlin.math.abs
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,31 +24,42 @@ data class AudioFrame(
     val pcmBytes: ByteArray,
     val bytesRead: Int,
     val rmsNormalized: Float,
-    val isSilent: Boolean
+    val isSilent: Boolean,
+    val isAllZeros: Boolean = false
 )
 
 interface AudioCaptureSource {
     suspend fun captureLoop(
         silenceThresholdRms: Float,
         onFrame: suspend (AudioFrame) -> Unit,
-        onProlongedSilence: (Boolean) -> Unit
+        onProlongedSilence: (isSilent: Boolean, allZeros: Boolean) -> Unit
     )
     fun release()
 }
 
-private fun calculateRmsNormalized(buffer: ByteArray, bytesRead: Int): Float {
-    if (bytesRead < 2) return 0f
+private data class AudioStats(
+    val rmsNormalized: Float,
+    val isAllZeros: Boolean
+)
+
+private fun calculateAudioStats(buffer: ByteArray, bytesRead: Int): AudioStats {
+    if (bytesRead < 2) return AudioStats(0f, true)
     var sumSquares = 0.0
+    var maxAbs = 0
     val sampleCount = bytesRead / 2
     var i = 0
     while (i + 1 < bytesRead) {
         val low = buffer[i].toInt() and 0xFF
         val high = buffer[i + 1].toInt()
-        val sample = ((high shl 8) or low).toShort().toDouble() / 32768.0
-        sumSquares += sample * sample
+        val sampleInt = ((high shl 8) or low).toShort().toInt()
+        val absVal = abs(sampleInt)
+        if (absVal > maxAbs) maxAbs = absVal
+        val normalized = sampleInt.toDouble() / 32768.0
+        sumSquares += normalized * normalized
         i += 2
     }
-    return sqrt(sumSquares / sampleCount.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+    val rms = sqrt(sumSquares / sampleCount.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+    return AudioStats(rmsNormalized = rms, isAllZeros = maxAbs <= 2)
 }
 
 @RequiresApi(Build.VERSION_CODES.Q)
@@ -61,7 +73,7 @@ class InternalAudioCaptureSource(
     override suspend fun captureLoop(
         silenceThresholdRms: Float,
         onFrame: suspend (AudioFrame) -> Unit,
-        onProlongedSilence: (Boolean) -> Unit
+        onProlongedSilence: (isSilent: Boolean, allZeros: Boolean) -> Unit
     ) = withContext(Dispatchers.IO) {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
@@ -96,32 +108,45 @@ class InternalAudioCaptureSource(
         audioRecord = recorder
         val buffer = ByteArray(3200) // ~100ms at 16kHz 16-bit mono
         var lastNonSilentMs = System.currentTimeMillis()
+        var lastNonZeroMs = System.currentTimeMillis()
         var silenceNotified = false
+        var allZerosNotified = false
 
         try {
             recorder.startRecording()
             while (currentCoroutineContext().isActive) {
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
-                    val rms = calculateRmsNormalized(buffer, read)
-                    val isSilent = rms < silenceThresholdRms
+                    val stats = calculateAudioStats(buffer, read)
+                    val isSilent = stats.rmsNormalized < silenceThresholdRms
                     val now = System.currentTimeMillis()
+
+                    if (!stats.isAllZeros) {
+                        lastNonZeroMs = now
+                    }
                     if (!isSilent) {
                         lastNonSilentMs = now
                         if (silenceNotified) {
                             silenceNotified = false
-                            onProlongedSilence(false)
+                            allZerosNotified = false
+                            onProlongedSilence(false, false)
                         }
-                    } else if (!silenceNotified && now - lastNonSilentMs > 6500L) {
-                        silenceNotified = true
-                        onProlongedSilence(true)
+                    } else if (now - lastNonSilentMs > 5500L) {
+                        val stuckZero = now - lastNonZeroMs > 5000L
+                        if (!silenceNotified || (stuckZero && !allZerosNotified)) {
+                            silenceNotified = true
+                            allZerosNotified = stuckZero
+                            onProlongedSilence(true, stuckZero)
+                        }
                     }
+
                     onFrame(
                         AudioFrame(
                             pcmBytes = buffer.copyOf(read),
                             bytesRead = read,
-                            rmsNormalized = rms,
-                            isSilent = isSilent
+                            rmsNormalized = stats.rmsNormalized,
+                            isSilent = isSilent,
+                            isAllZeros = stats.isAllZeros
                         )
                     )
                 } else if (read < 0) {
@@ -159,7 +184,7 @@ class MicrophoneAudioCaptureSource : AudioCaptureSource {
     override suspend fun captureLoop(
         silenceThresholdRms: Float,
         onFrame: suspend (AudioFrame) -> Unit,
-        onProlongedSilence: (Boolean) -> Unit
+        onProlongedSilence: (isSilent: Boolean, allZeros: Boolean) -> Unit
     ) = withContext(Dispatchers.IO) {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
@@ -201,25 +226,26 @@ class MicrophoneAudioCaptureSource : AudioCaptureSource {
             while (currentCoroutineContext().isActive) {
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
-                    val rms = calculateRmsNormalized(buffer, read)
-                    val isSilent = rms < silenceThresholdRms
+                    val stats = calculateAudioStats(buffer, read)
+                    val isSilent = stats.rmsNormalized < silenceThresholdRms
                     val now = System.currentTimeMillis()
                     if (!isSilent) {
                         lastNonSilentMs = now
                         if (silenceNotified) {
                             silenceNotified = false
-                            onProlongedSilence(false)
+                            onProlongedSilence(false, false)
                         }
                     } else if (!silenceNotified && now - lastNonSilentMs > 8000L) {
                         silenceNotified = true
-                        onProlongedSilence(true)
+                        onProlongedSilence(true, stats.isAllZeros)
                     }
                     onFrame(
                         AudioFrame(
                             pcmBytes = buffer.copyOf(read),
                             bytesRead = read,
-                            rmsNormalized = rms,
-                            isSilent = isSilent
+                            rmsNormalized = stats.rmsNormalized,
+                            isSilent = isSilent,
+                            isAllZeros = stats.isAllZeros
                         )
                     )
                 }

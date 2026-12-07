@@ -498,7 +498,11 @@ class SubtitleForegroundService : Service() {
             }
             audioCaptureSource = captureSource
 
-            val silenceThreshold = (1f - speechConfig.vadSensitivity.coerceIn(0.1f, 0.95f)) * 0.025f
+            val silenceThreshold = if (mode == CaptureMode.INTERNAL_AUDIO) {
+                (1f - speechConfig.vadSensitivity.coerceIn(0.1f, 0.95f)) * 0.0035f
+            } else {
+                (1f - speechConfig.vadSensitivity.coerceIn(0.1f, 0.95f)) * 0.020f
+            }
 
             ServiceStateBus.update {
                 it.copy(status = PipelineStatus.CAPTURING_AUDIO, statusDetail = "در حال دریافت و پردازش صدا...")
@@ -512,10 +516,14 @@ class SubtitleForegroundService : Service() {
                         ServiceStateBus.update { it.copy(audioLevelRms = frame.rmsNormalized) }
                         processor.processAudioFrame(frame)
                     },
-                    onProlongedSilence = { silent ->
+                    onProlongedSilence = { silent, allZeros ->
                         val warning = if (silent) {
                             if (mode == CaptureMode.INTERNAL_AUDIO) {
-                                "صدایی از برنامه مبدأ دریافت نمی‌شود؛ ممکن است برنامه پخش اجازه ضبط صدای داخلی ندهد یا صدا قطع باشد."
+                                if (allZeros) {
+                                    "اپ مبدأ (مثل اپ رسمی یوتیوب) ضبط صدای داخلی را مسدود کرده است! ویدیو را در مرورگر Chrome باز کنید یا از حالت «میکروفون» استفاده کنید."
+                                } else {
+                                    "صدای پخش بسیار ضعیف است یا ویدیو متوقف شده است."
+                                }
                             } else {
                                 "صدایی از میکروفون دریافت نمی‌شود."
                             }
@@ -523,7 +531,11 @@ class SubtitleForegroundService : Service() {
                         ServiceStateBus.update { it.copy(silenceWarning = warning) }
                         if (silent) {
                             val shortHint = if (mode == CaptureMode.INTERNAL_AUDIO) {
-                                "صدایی از برنامه دریافت نمی‌شود..."
+                                if (allZeros) {
+                                    "اپ مبدأ صدا را مسدود کرده؛ در Chrome پخش کنید یا میکروفون را بزنید."
+                                } else {
+                                    "صدایی از برنامه دریافت نمی‌شود..."
+                                }
                             } else {
                                 "در انتظار گفتار از میکروفون..."
                             }
@@ -544,7 +556,14 @@ class SubtitleForegroundService : Service() {
 
     private fun resolveEffectiveSpeechEngine(mode: CaptureMode, config: SpeechConfig): SpeechEngineType {
         if (mode == CaptureMode.INTERNAL_AUDIO && !config.engineType.supportsInternalAudio) {
-            return SpeechEngineType.VOSK_OFFLINE
+            val app = application as FarsiSubApp
+            return when {
+                app.modelManager.getBestAvailableVoskModelDir(config.selectedVoskModelId) != null ->
+                    SpeechEngineType.VOSK_OFFLINE
+                app.modelManager.getBestAvailableMoonshineModelDir(config.selectedMoonshineModelId) != null ->
+                    SpeechEngineType.MOONSHINE_ONNX
+                else -> SpeechEngineType.VOSK_OFFLINE
+            }
         }
         return config.engineType
     }
