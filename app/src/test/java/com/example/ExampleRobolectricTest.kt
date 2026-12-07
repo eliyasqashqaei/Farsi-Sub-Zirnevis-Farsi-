@@ -39,6 +39,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun mainActivityDisplaysModeCardsAndStartButton() {
+        composeRule.waitForIdle()
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("mode_internal_card"))
         composeRule.onNodeWithTag("mode_internal_card").assertIsDisplayed()
         composeRule.onNodeWithTag("mode_mic_card").assertIsDisplayed()

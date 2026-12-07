@@ -55,8 +55,28 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Cache Robolectric Maven artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-m2-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-m2-robolectric-
+
       - name: Run Unit & Robolectric Tests
-        run: gradle --no-daemon :app:testDebugUnitTest
+        run: |
+          if ROBOLECTRIC_REPO_URL="https://maven-central.storage-download.googleapis.com/maven2" gradle --no-daemon :app:testDebugUnitTest; then
+            echo "Tests passed using Google Maven Central mirror."
+          else
+            echo "Retrying tests with default Maven Central after brief pause..."
+            sleep 10
+            if ROBOLECTRIC_REPO_URL="" gradle --no-daemon :app:testDebugUnitTest; then
+              echo "Tests passed on second attempt."
+            else
+              sleep 15
+              ROBOLECTRIC_REPO_URL="https://maven-central.storage-download.googleapis.com/maven2" gradle --no-daemon :app:testDebugUnitTest
+            fi
+          fi
 
       - name: Build Debug APK
         run: |
