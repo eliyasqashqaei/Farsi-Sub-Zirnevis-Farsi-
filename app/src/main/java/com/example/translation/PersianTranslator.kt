@@ -210,16 +210,34 @@ class SmartPersianTranslator(
     ): TranslationResult {
         val dir = modelManager.getNllbModelDir()
         if (!modelManager.isNllbModelReady()) {
+            if (mlKitPrepared || modelManager.checkMlKitPersianModel()) {
+                return translateOfflineMlKit(english, isQuestion, "mlkit|$english").copy(
+                    networkWarning = "مدل NLLB-200 نصب نیست؛ ترجمه با ML Kit آفلاین انجام شد."
+                )
+            }
             throw IllegalStateException(
                 "مدل ترجمه پیشرفته NLLB-200 نصب نشده است. از بخش «مدل‌ها» آن را دانلود کنید یا حالت ML Kit را برگزینید."
             )
         }
         val cleaned = try {
             nllbTranslator.translate(dir, english, isQuestion)
-        } catch (e: OutOfMemoryError) {
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Log.w(TAG, "NLLB-200 failed, checking ML Kit fallback", t)
+            if (mlKitPrepared || modelManager.checkMlKitPersianModel()) {
+                return translateOfflineMlKit(english, isQuestion, "mlkit|$english").copy(
+                    networkWarning = "خطا یا کمبود رم در NLLB-200؛ ترجمه با ML Kit آفلاین ادامه یافت."
+                )
+            }
+            if (t is OutOfMemoryError) {
+                throw IllegalStateException(
+                    "حافظه RAM گوشی برای اجرای NLLB-200 کافی نیست؛ مدل سبک ML Kit را دانلود یا حالت آنلاین را انتخاب کنید.",
+                    t
+                )
+            }
             throw IllegalStateException(
-                "حافظه RAM گوشی برای اجرای NLLB-200 کافی نیست؛ از ML Kit آفلاین یا حالت آنلاین استفاده کنید.",
-                e
+                "خطا در اجرای مدل NLLB-200 (${t.localizedMessage ?: "نامشخص"})؛ مدل ML Kit را برای پشتیبان نصب کنید.",
+                t
             )
         }
         if (cleaned.isEmpty()) {

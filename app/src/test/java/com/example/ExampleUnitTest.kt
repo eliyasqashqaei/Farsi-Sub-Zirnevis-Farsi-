@@ -157,20 +157,88 @@ class ExampleUnitTest {
         assertFalse(TranslationMode.OFFLINE_NLLB_ONNX.sendsDataOnline)
         assertTrue(com.example.model.SpeechEngineType.MOONSHINE_ONNX.supportsInternalAudio)
 
-        val tempDir = createTempDirectory("onnx_model_test").toFile()
+        val tempMoonshineDir = createTempDirectory("moonshine_v1_test").toFile()
+        val tempNllbDir = createTempDirectory("nllb_onnx_test").toFile()
         try {
-            assertFalse(com.example.speech.MoonshineSpeechProcessor.isValidModelDir(tempDir))
-            assertFalse(com.example.translation.NllbOnnxTranslator.isValidModelDir(tempDir))
+            assertFalse(com.example.speech.MoonshineSpeechProcessor.isValidModelDir(tempMoonshineDir))
+            assertFalse(com.example.translation.NllbOnnxTranslator.isValidModelDir(tempNllbDir))
 
             val payload = ByteArray(2048) { 0x01 }
-            File(tempDir, "tokenizer.json").writeBytes(payload)
-            File(tempDir, "encoder.onnx").writeBytes(payload)
-            File(tempDir, "decoder.onnx").writeBytes(payload)
+            File(tempMoonshineDir, "tokens.txt").writeBytes(payload)
+            File(tempMoonshineDir, "preprocess.onnx").writeBytes(payload)
+            File(tempMoonshineDir, "encode.onnx").writeBytes(payload)
+            File(tempMoonshineDir, "uncached_decode.onnx").writeBytes(payload)
+            File(tempMoonshineDir, "cached_decode.onnx").writeBytes(payload)
+            assertTrue(com.example.speech.MoonshineSpeechProcessor.isValidModelDir(tempMoonshineDir))
 
-            assertTrue(com.example.speech.MoonshineSpeechProcessor.isValidModelDir(tempDir))
-            assertTrue(com.example.translation.NllbOnnxTranslator.isValidModelDir(tempDir))
+            File(tempNllbDir, "tokenizer.json").writeBytes(payload)
+            File(tempNllbDir, "encoder.onnx").writeBytes(payload)
+            File(tempNllbDir, "decoder.onnx").writeBytes(payload)
+            assertTrue(com.example.translation.NllbOnnxTranslator.isValidModelDir(tempNllbDir))
         } finally {
-            tempDir.deleteRecursively()
+            tempMoonshineDir.deleteRecursively()
+            tempNllbDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun moonshineTokensDecoder_decodesBase64AndPlainTokens() {
+        // Base64: "<unk>" = PHVuaz4=, "<s>" = PHM+, "</s>" = PC9zPg==, "▁hello" = 4paBaGVsbG8=, "▁world!" = 4paBd29ybGQh
+        val base64Content = """
+            PHVuaz4= 0
+            PHM+ 1
+            PC9zPg== 2
+            4paBaGVsbG8= 10
+            4paBd29ybGQh 11
+        """.trimIndent()
+        val base64Decoder = com.example.speech.MoonshineTokensDecoder.fromText(base64Content)
+        assertEquals(1L, base64Decoder.bosTokenId)
+        assertEquals(2L, base64Decoder.eosTokenId)
+        assertEquals("hello world!", base64Decoder.decode(listOf(1L, 10L, 11L, 2L)))
+
+        val plainContent = """
+            <unk> 0
+            <s> 1
+            </s> 2
+            ▁good 5
+            ▁morning 6
+        """.trimIndent()
+        val plainDecoder = com.example.speech.MoonshineTokensDecoder.fromText(plainContent)
+        assertEquals("good morning", plainDecoder.decode(listOf(5L, 6L)))
+    }
+
+    @Test
+    fun audioPcmResampler_downsamples48kStereoAnd44kStereoTo16kMono() {
+        // Build 6 stereo frames @ 48kHz (constant sample 12000 on L and 8000 on R -> mono average 10000)
+        val frames48k = 6
+        val stereo48k = ByteArray(frames48k * 4)
+        for (f in 0 until frames48k) {
+            val base = f * 4
+            stereo48k[base] = (12000 and 0xFF).toByte()
+            stereo48k[base + 1] = ((12000 shr 8) and 0xFF).toByte()
+            stereo48k[base + 2] = (8000 and 0xFF).toByte()
+            stereo48k[base + 3] = ((8000 shr 8) and 0xFF).toByte()
+        }
+        val out16kFrom48k = com.example.audio.AudioPcmResampler.resampleTo16kMono(
+            pcmBytes = stereo48k,
+            bytesRead = stereo48k.size,
+            sourceSampleRate = 48_000,
+            channelCount = 2
+        )
+        // 6 frames / 3 = 2 mono frames * 2 bytes = 4 bytes
+        assertEquals(4, out16kFrom48k.size)
+        val sample0 = (((out16kFrom48k[1].toInt()) shl 8) or (out16kFrom48k[0].toInt() and 0xFF)).toShort().toInt()
+        assertEquals(10000, sample0)
+
+        // Check 44.1kHz stereo -> ~16kHz mono count
+        val frames44k = 441
+        val stereo44k = ByteArray(frames44k * 4)
+        val out16kFrom44k = com.example.audio.AudioPcmResampler.resampleTo16kMono(
+            pcmBytes = stereo44k,
+            bytesRead = stereo44k.size,
+            sourceSampleRate = 44_100,
+            channelCount = 2
+        )
+        assertEquals(160 * 2, out16kFrom44k.size)
     }
 }

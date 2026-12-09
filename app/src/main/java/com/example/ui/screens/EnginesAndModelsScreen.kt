@@ -259,7 +259,7 @@ fun EnginesAndModelsScreen(
                         )
                         if (deviceCapabilities.isLowRamDevice) {
                             Text(
-                                text = "پیشنهاد روی این گوشی: مدل‌های سبک Vosk (۴۰MB)، Moonshine Tiny (۵۵MB) و ML Kit (۳۰MB). مدل‌های سنگین‌تر را می‌توانید با ADM دانلود و به برنامه معرفی کنید.",
+                                text = "پیشنهاد روی این گوشی: مدل‌های سبک Vosk (۴۰MB)، Moonshine Tiny (۱۲۵MB) و ML Kit (۳۰MB). مدل‌های سنگین‌تر را می‌توانید با ADM دانلود و به برنامه معرفی کنید.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AmberAccent
                             )
@@ -898,7 +898,7 @@ private fun ManualImportGuideCard() {
                         color = TextPrimary
                     )
                     Text(
-                        text = "۲. برای مدل‌های Moonshine و NLLB-200 (چند فایلی): روی دکمه «کپی همه لینک‌ها برای ADM» (یا آیکون کپی کنار هر فایل) بزنید تا هر ۳ تا ۴ فایل (`tokenizer.json`، `encoder*.onnx`، `decoder*.onnx`) با ADM داخل یک پوشه دانلود شوند. سپس یا کل آن پوشه را با «انتخاب پوشه» معرفی کنید، یا فایل‌ها را همزمان با «انتخاب چند فایل» بدهید.",
+                        text = "۲. برای Moonshine (۵ فایل: tokens.txt، preprocess.onnx، encode.int8.onnx، uncached_decode.int8.onnx، cached_decode.int8.onnx) و NLLB-200 (۳ فایل: tokenizer.json، encoder، decoder): روی دکمه «کپی همه لینک‌ها برای ADM» بزنید تا با ADM داخل یک پوشه دانلود شوند، سپس کل پوشه را با «انتخاب پوشه» یا همه فایل‌ها را با «انتخاب چند فایل» معرفی کنید.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary
                     )

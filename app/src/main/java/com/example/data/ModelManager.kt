@@ -115,24 +115,29 @@ class ModelManager(private val context: Context) {
 
         private fun moonshineLinks(repoId: String): List<ModelFileLink> = listOf(
             ModelFileLink(
-                labelFa = "فرهنگ لغات (tokenizer.json)",
-                fileName = "tokenizer.json",
-                url = "https://huggingface.co/$repoId/resolve/main/tokenizer.json"
+                labelFa = "فرهنگ لغات (tokens.txt)",
+                fileName = "tokens.txt",
+                url = "https://huggingface.co/$repoId/resolve/main/tokens.txt"
             ),
             ModelFileLink(
-                labelFa = "تنظیمات مدل (config.json)",
-                fileName = "config.json",
-                url = "https://huggingface.co/$repoId/resolve/main/config.json"
+                labelFa = "پیش‌پردازش صدا (preprocess.onnx)",
+                fileName = "preprocess.onnx",
+                url = "https://huggingface.co/$repoId/resolve/main/preprocess.onnx"
             ),
             ModelFileLink(
-                labelFa = "شبکه Encoder (int8)",
-                fileName = "encoder_model_int8.onnx",
-                url = "https://huggingface.co/$repoId/resolve/main/onnx/encoder_model_int8.onnx"
+                labelFa = "شبکه Encoder (encode.int8.onnx)",
+                fileName = "encode.int8.onnx",
+                url = "https://huggingface.co/$repoId/resolve/main/encode.int8.onnx"
             ),
             ModelFileLink(
-                labelFa = "شبکه Decoder (merged_int8)",
-                fileName = "decoder_model_merged_int8.onnx",
-                url = "https://huggingface.co/$repoId/resolve/main/onnx/decoder_model_merged_int8.onnx"
+                labelFa = "دیکدر اولیه (uncached_decode.int8.onnx)",
+                fileName = "uncached_decode.int8.onnx",
+                url = "https://huggingface.co/$repoId/resolve/main/uncached_decode.int8.onnx"
+            ),
+            ModelFileLink(
+                labelFa = "دیکدر کش‌شده (cached_decode.int8.onnx)",
+                fileName = "cached_decode.int8.onnx",
+                url = "https://huggingface.co/$repoId/resolve/main/cached_decode.int8.onnx"
             )
         )
 
@@ -149,23 +154,23 @@ class ModelManager(private val context: Context) {
         SpeechModelInfo(
             id = MODEL_MOONSHINE_TINY_EN,
             engineKind = SpeechModelEngineKind.MOONSHINE,
-            titleFa = "Moonshine Tiny ONNX (مدل عصبی جدید و سبک)",
-            descriptionFa = "مدل عصبی مدرن و رایگان با دقت بالا و نشانه‌گذاری طبیعی جملات (~۵۵ مگابایت)",
-            sizeMb = 55,
-            downloadUrl = "https://huggingface.co/onnx-community/moonshine-tiny-ONNX",
-            hfRepoId = "onnx-community/moonshine-tiny-ONNX",
-            directLinks = moonshineLinks("onnx-community/moonshine-tiny-ONNX"),
+            titleFa = "Moonshine Tiny ONNX (مدل عصبی موبایل و سبک)",
+            descriptionFa = "مدل عصبی سازگار با اندروید با دقت بالا و نشانه‌گذاری طبیعی (~۱۲۵ مگابایت • ۵ فایل)",
+            sizeMb = 125,
+            downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8",
+            hfRepoId = "csukuangfj/sherpa-onnx-moonshine-tiny-en-int8",
+            directLinks = moonshineLinks("csukuangfj/sherpa-onnx-moonshine-tiny-en-int8"),
             minRecommendedRamMb = 2000
         ),
         SpeechModelInfo(
             id = MODEL_MOONSHINE_BASE_EN,
             engineKind = SpeechModelEngineKind.MOONSHINE,
-            titleFa = "Moonshine Base ONNX (مدل عصبی جدید و دقیق)",
-            descriptionFa = "نسخه قوی‌تر Moonshine برای درک مکالمات سریع، فیلم و یوتیوب (~۱۱۵ مگابایت)",
-            sizeMb = 115,
-            downloadUrl = "https://huggingface.co/onnx-community/moonshine-base-ONNX",
-            hfRepoId = "onnx-community/moonshine-base-ONNX",
-            directLinks = moonshineLinks("onnx-community/moonshine-base-ONNX"),
+            titleFa = "Moonshine Base ONNX (مدل عصبی موبایل و دقیق)",
+            descriptionFa = "نسخه قوی‌تر و سازگار با موبایل برای مکالمات سریع و یوتیوب (~۲۸۵ مگابایت • ۵ فایل)",
+            sizeMb = 285,
+            downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8",
+            hfRepoId = "csukuangfj/sherpa-onnx-moonshine-base-en-int8",
+            directLinks = moonshineLinks("csukuangfj/sherpa-onnx-moonshine-base-en-int8"),
             minRecommendedRamMb = 3000
         ),
         SpeechModelInfo(
@@ -575,13 +580,16 @@ class ModelManager(private val context: Context) {
             val entries = SafDocumentHelper.listTreeFiles(context, treeUri, maxDepth = 3)
             val relevant = entries.filter { e ->
                 val lower = e.name.lowercase()
-                lower == "tokenizer.json" || lower == "config.json" ||
+                lower == "tokenizer.json" || lower == "tokens.txt" || lower == "config.json" ||
                     lower.endsWith(".onnx") || lower.endsWith(".zip")
             }
             if (relevant.isEmpty()) {
-                throw IllegalStateException(
+                val hint = if (isMoonshine) {
+                    "در این پوشه فایل‌های ۵گانه Moonshine (tokens.txt، preprocess.onnx، encode*.onnx، uncached_decode*.onnx، cached_decode*.onnx) پیدا نشد."
+                } else {
                     "در این پوشه فایل‌های tokenizer.json، encoder*.onnx و decoder*.onnx پیدا نشد."
-                )
+                }
+                throw IllegalStateException(hint)
             }
 
             val rawDir = File(stagingDir, "raw").apply { mkdirs() }
@@ -704,42 +712,80 @@ class ModelManager(private val context: Context) {
         isMoonshine: Boolean
     ) {
         val allFiles = sourceRoot.walkTopDown().maxDepth(4).filter { it.isFile }.toList()
-        val tokenizerFile = allFiles.firstOrNull { it.name.equals("tokenizer.json", ignoreCase = true) }
-            ?: throw IllegalStateException("فایل tokenizer.json پیدا نشد (هر ۳ فایل tokenizer.json، encoder و decoder لازم هستند).")
-
-        val encoderFile = allFiles
-            .filter { it.name.endsWith(".onnx", ignoreCase = true) && it.name.contains("encoder", ignoreCase = true) }
-            .sortedByDescending { nameScore(it.name) }
-            .firstOrNull()
-            ?: allFiles.firstOrNull { it.name.equals("encoder.onnx", ignoreCase = true) }
-            ?: throw IllegalStateException("فایل encoder (.onnx) پیدا نشد.")
-
-        val decoderFile = allFiles
-            .filter { it.name.endsWith(".onnx", ignoreCase = true) && it.name.contains("decoder", ignoreCase = true) }
-            .sortedByDescending { nameScore(it.name) + if (it.name.contains("merged", ignoreCase = true)) 10 else 0 }
-            .firstOrNull()
-            ?: allFiles.firstOrNull { it.name.equals("decoder.onnx", ignoreCase = true) }
-            ?: throw IllegalStateException("فایل decoder (.onnx) پیدا نشد.")
-
-        val configFile = allFiles.firstOrNull { it.name.equals("config.json", ignoreCase = true) }
-
         val prepared = File(context.cacheDir, "${targetDir.name}_verify").apply {
             if (exists()) deleteRecursively()
             mkdirs()
         }
         try {
-            tokenizerFile.copyTo(File(prepared, "tokenizer.json"), overwrite = true)
-            encoderFile.copyTo(File(prepared, "encoder.onnx"), overwrite = true)
-            decoderFile.copyTo(File(prepared, "decoder.onnx"), overwrite = true)
-            configFile?.copyTo(File(prepared, "config.json"), overwrite = true)
+            if (isMoonshine) {
+                val tokensFile = allFiles.firstOrNull { it.name.equals("tokens.txt", ignoreCase = true) }
+                    ?: throw IllegalStateException(
+                        "فایل tokens.txt پیدا نشد. نسخه جدید Moonshine شامل ۵ فایل (tokens.txt، preprocess.onnx، encode.int8.onnx، uncached_decode.int8.onnx، cached_decode.int8.onnx) است."
+                    )
+                val preprocessFile = allFiles.firstOrNull {
+                    it.name.endsWith(".onnx", ignoreCase = true) && it.name.contains("preprocess", ignoreCase = true)
+                } ?: throw IllegalStateException("فایل preprocess.onnx پیدا نشد.")
+                val encodeFile = allFiles
+                    .filter {
+                        it.name.endsWith(".onnx", ignoreCase = true) &&
+                            (it.name.startsWith("encode.", ignoreCase = true) ||
+                                (it.name.contains("encode", ignoreCase = true) && !it.name.contains("encoder_model", ignoreCase = true)))
+                    }
+                    .sortedByDescending { nameScore(it.name) }
+                    .firstOrNull()
+                    ?: throw IllegalStateException("فایل encode.int8.onnx پیدا نشد.")
+                val uncachedFile = allFiles
+                    .filter { it.name.endsWith(".onnx", ignoreCase = true) && it.name.contains("uncached_decode", ignoreCase = true) }
+                    .sortedByDescending { nameScore(it.name) }
+                    .firstOrNull()
+                    ?: throw IllegalStateException("فایل uncached_decode.int8.onnx پیدا نشد.")
+                val cachedFile = allFiles
+                    .filter {
+                        it.name.endsWith(".onnx", ignoreCase = true) &&
+                            it.name.contains("cached_decode", ignoreCase = true) &&
+                            !it.name.contains("uncached_decode", ignoreCase = true)
+                    }
+                    .sortedByDescending { nameScore(it.name) }
+                    .firstOrNull()
+                    ?: throw IllegalStateException("فایل cached_decode.int8.onnx پیدا نشد.")
 
-            val valid = if (isMoonshine) {
-                MoonshineSpeechProcessor.isValidModelDir(prepared)
+                tokensFile.copyTo(File(prepared, "tokens.txt"), overwrite = true)
+                preprocessFile.copyTo(File(prepared, "preprocess.onnx"), overwrite = true)
+                encodeFile.copyTo(File(prepared, "encode.onnx"), overwrite = true)
+                uncachedFile.copyTo(File(prepared, "uncached_decode.onnx"), overwrite = true)
+                cachedFile.copyTo(File(prepared, "cached_decode.onnx"), overwrite = true)
+
+                if (!MoonshineSpeechProcessor.isValidModelDir(prepared)) {
+                    throw IllegalStateException("فایل‌های ۵گانه Moonshine ناقص هستند (حجم یکی از فایل‌ها صفر یا بسیار کم است).")
+                }
             } else {
-                NllbOnnxTranslator.isValidModelDir(prepared)
-            }
-            if (!valid) {
-                throw IllegalStateException("فایل‌های انتخاب‌شده ناقص هستند (حجم یکی از فایل‌ها صفر یا بسیار کم است).")
+                val tokenizerFile = allFiles.firstOrNull { it.name.equals("tokenizer.json", ignoreCase = true) }
+                    ?: throw IllegalStateException("فایل tokenizer.json پیدا نشد (هر ۳ فایل tokenizer.json، encoder و decoder لازم هستند).")
+
+                val encoderFile = allFiles
+                    .filter { it.name.endsWith(".onnx", ignoreCase = true) && it.name.contains("encoder", ignoreCase = true) }
+                    .sortedByDescending { nameScore(it.name) }
+                    .firstOrNull()
+                    ?: allFiles.firstOrNull { it.name.equals("encoder.onnx", ignoreCase = true) }
+                    ?: throw IllegalStateException("فایل encoder (.onnx) پیدا نشد.")
+
+                val decoderFile = allFiles
+                    .filter { it.name.endsWith(".onnx", ignoreCase = true) && it.name.contains("decoder", ignoreCase = true) }
+                    .sortedByDescending { nameScore(it.name) + if (it.name.contains("merged", ignoreCase = true)) 10 else 0 }
+                    .firstOrNull()
+                    ?: allFiles.firstOrNull { it.name.equals("decoder.onnx", ignoreCase = true) }
+                    ?: throw IllegalStateException("فایل decoder (.onnx) پیدا نشد.")
+
+                val configFile = allFiles.firstOrNull { it.name.equals("config.json", ignoreCase = true) }
+
+                tokenizerFile.copyTo(File(prepared, "tokenizer.json"), overwrite = true)
+                encoderFile.copyTo(File(prepared, "encoder.onnx"), overwrite = true)
+                decoderFile.copyTo(File(prepared, "decoder.onnx"), overwrite = true)
+                configFile?.copyTo(File(prepared, "config.json"), overwrite = true)
+
+                if (!NllbOnnxTranslator.isValidModelDir(prepared)) {
+                    throw IllegalStateException("فایل‌های انتخاب‌شده ناقص هستند (حجم یکی از فایل‌ها صفر یا بسیار کم است).")
+                }
             }
 
             if (targetDir.exists()) targetDir.deleteRecursively()
@@ -766,13 +812,11 @@ class ModelManager(private val context: Context) {
             SpeechModelEngineKind.MOONSHINE -> {
                 val repoId = modelInfo.hfRepoId
                     ?: return Result.failure(IllegalStateException("شناسه مخزن HuggingFace تعریف نشده است"))
-                downloadHfSeq2SeqModel(
+                downloadMoonshineSherpaModel(
                     modelId = modelInfo.id,
                     repoId = repoId,
                     approxSizeMb = modelInfo.sizeMb,
-                    targetDir = getMoonshineModelDir(modelInfo.id),
-                    includeConfigJson = true,
-                    validator = { dir -> MoonshineSpeechProcessor.isValidModelDir(dir) }
+                    targetDir = getMoonshineModelDir(modelInfo.id)
                 )
             }
         }
@@ -919,12 +963,64 @@ class ModelManager(private val context: Context) {
         }
     }
 
+    private suspend fun downloadMoonshineSherpaModel(
+        modelId: String,
+        repoId: String,
+        approxSizeMb: Int,
+        targetDir: File
+    ): Result<Unit> {
+        val filesToFetch = listOf(
+            HfFileSpec("tokens.txt", "tokens.txt", "فرهنگ لغات", 0, 5, required = true),
+            HfFileSpec("preprocess.onnx", "preprocess.onnx", "پیش‌پردازش صدا", 5, 10, required = true),
+            HfFileSpec("encode.int8.onnx", "encode.onnx", "شبکه Encoder", 15, 22, required = true),
+            HfFileSpec("uncached_decode.int8.onnx", "uncached_decode.onnx", "دیکدر اولیه", 37, 30, required = true),
+            HfFileSpec("cached_decode.int8.onnx", "cached_decode.onnx", "دیکدر کش‌شده", 67, 31, required = true)
+        )
+        return downloadHfFiles(
+            modelId = modelId,
+            repoId = repoId,
+            approxSizeMb = approxSizeMb,
+            targetDir = targetDir,
+            filesToFetch = filesToFetch,
+            validator = { dir -> MoonshineSpeechProcessor.isValidModelDir(dir) }
+        )
+    }
+
     private suspend fun downloadHfSeq2SeqModel(
         modelId: String,
         repoId: String,
         approxSizeMb: Int,
         targetDir: File,
         includeConfigJson: Boolean,
+        validator: (File) -> Boolean
+    ): Result<Unit> {
+        val (encoderPath, decoderPath) = withContext(Dispatchers.IO) {
+            resolveOnnxPathsFromHfTree(repoId)
+        }
+        val filesToFetch = buildList {
+            add(HfFileSpec("tokenizer.json", "tokenizer.json", "فرهنگ لغات", 0, 12, required = true))
+            if (includeConfigJson) {
+                add(HfFileSpec("config.json", "config.json", "تنظیمات مدل", 12, 2, required = false))
+            }
+            add(HfFileSpec(encoderPath, "encoder.onnx", "شبکه Encoder", 14, 38, required = true))
+            add(HfFileSpec(decoderPath, "decoder.onnx", "شبکه Decoder", 52, 46, required = true))
+        }
+        return downloadHfFiles(
+            modelId = modelId,
+            repoId = repoId,
+            approxSizeMb = approxSizeMb,
+            targetDir = targetDir,
+            filesToFetch = filesToFetch,
+            validator = validator
+        )
+    }
+
+    private suspend fun downloadHfFiles(
+        modelId: String,
+        repoId: String,
+        approxSizeMb: Int,
+        targetDir: File,
+        filesToFetch: List<HfFileSpec>,
         validator: (File) -> Boolean
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (_downloadState.value.isDownloading) {
@@ -947,24 +1043,13 @@ class ModelManager(private val context: Context) {
         _downloadState.value = ModelDownloadState(
             modelId = modelId,
             progressPercent = 1,
-            statusText = "در حال بررسی فایل‌های مدل روی HuggingFace...",
+            statusText = "در حال دریافت فایل‌های مدل از HuggingFace...",
             isDownloading = true
         )
 
         try {
             if (stagingDir.exists()) stagingDir.deleteRecursively()
             stagingDir.mkdirs()
-
-            val (encoderPath, decoderPath) = resolveOnnxPathsFromHfTree(repoId)
-
-            val filesToFetch = buildList {
-                add(HfFileSpec("tokenizer.json", "tokenizer.json", "فرهنگ لغات", 0, 12, required = true))
-                if (includeConfigJson) {
-                    add(HfFileSpec("config.json", "config.json", "تنظیمات مدل", 12, 2, required = false))
-                }
-                add(HfFileSpec(encoderPath, "encoder.onnx", "شبکه Encoder", 14, 38, required = true))
-                add(HfFileSpec(decoderPath, "decoder.onnx", "شبکه Decoder", 52, 46, required = true))
-            }
 
             for (spec in filesToFetch) {
                 val readyMarker = File(modelDownloadCache, "${spec.localName}.done")

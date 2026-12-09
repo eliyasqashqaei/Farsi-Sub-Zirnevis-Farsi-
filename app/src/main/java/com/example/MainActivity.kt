@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -248,7 +249,12 @@ fun FarsiSubRoot(
             CaptureMode.INTERNAL_AUDIO -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                    val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                    } else {
+                        mpm.createScreenCaptureIntent()
+                    }
+                    mediaProjectionLauncher.launch(captureIntent)
                 } else {
                     Toast.makeText(context, "ضبط صدای داخلی نیازمند اندروید ۱۰ به بالا است.", Toast.LENGTH_SHORT).show()
                 }

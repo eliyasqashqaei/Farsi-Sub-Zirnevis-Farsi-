@@ -258,6 +258,8 @@ class GeminiAudioSpeechProcessor(
     private var chunkStartMs = System.currentTimeMillis()
     private val inFlight = AtomicBoolean(false)
     private val fatalStopped = AtomicBoolean(false)
+    private var hasSucceededOnce = false
+    private var consecutiveErrors = 0
     private var currentJob: Job? = null
 
     init {
@@ -325,6 +327,8 @@ class GeminiAudioSpeechProcessor(
                     return@launch
                 }
 
+                hasSucceededOnce = true
+                consecutiveErrors = 0
                 val jsonText = extractJsonObject(raw)
                 if (jsonText.isBlank()) return@launch
                 val json = JSONObject(jsonText)
@@ -355,7 +359,14 @@ class GeminiAudioSpeechProcessor(
                     onFatalError(e.message ?: "خطای کلید API جمنای")
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Transient Gemini chunk error (continuing capture)", e)
+                consecutiveErrors++
+                Log.w(TAG, "Gemini chunk error #$consecutiveErrors", e)
+                if (!hasSucceededOnce && consecutiveErrors >= 3 && fatalStopped.compareAndSet(false, true)) {
+                    val detail = e.localizedMessage?.take(90) ?: "خطای ارتباط با سرور"
+                    onFatalError(
+                        "اتصال به Gemini برقرار نشد ($detail). در صورت محدودیت منطقه VPN را روشن کنید، یا موتور گفتار Vosk/Moonshine + «ترجمه آنلاین رایگان» را برگزینید."
+                    )
+                }
             } finally {
                 inFlight.set(false)
             }

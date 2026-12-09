@@ -363,21 +363,20 @@ class SubtitleForegroundService : Service() {
                 return@launch
             }
 
+            val voskFallbackDir = app.modelManager.getBestAvailableVoskModelDir(speechConfig.selectedVoskModelId)
             val processor: StreamingSpeechProcessor = when (effectiveEngine) {
                 SpeechEngineType.VOSK_OFFLINE -> {
-                    val modelDir = app.modelManager.getBestAvailableVoskModelDir(speechConfig.selectedVoskModelId)
+                    val modelDir = voskFallbackDir
                     if (modelDir == null) {
                         val msg = "مدل آفلاین انگلیسی Vosk نصب نشده است. از بخش مدیریت مدل‌ها دانلود کنید یا موتور آنلاین را انتخاب نمایید."
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
                         overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg)
+                        stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
                         return@launch
                     }
                     if (!app.modelManager.hasEnoughRamForModel(modelDir)) {
                         val msg = "حافظه RAM آزاد گوشی برای بارگذاری مدل گفتار کافی نیست. برنامه‌های پس‌زمینه را ببندید یا از مدل سبک ۴۰ مگابایتی استفاده کنید."
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
                         overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg)
+                        stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
                         return@launch
                     }
                     try {
@@ -389,58 +388,77 @@ class SubtitleForegroundService : Service() {
                         }
                     } catch (e: OutOfMemoryError) {
                         val msg = "کمبود حافظه RAM هنگام بارگذاری مدل Vosk؛ از مدل سبک ۴۰ مگابایتی استفاده کنید."
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
                         overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg)
+                        stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
                         return@launch
                     } catch (e: Exception) {
                         val msg = "خطا در بارگذاری مدل گفتار: ${e.localizedMessage ?: "مدل آسیب دیده است"}"
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
                         overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg)
+                        stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
                         return@launch
                     }
                 }
                 SpeechEngineType.MOONSHINE_ONNX -> {
                     val modelDir = app.modelManager.getBestAvailableMoonshineModelDir(speechConfig.selectedMoonshineModelId)
                     if (modelDir == null) {
-                        val msg = "مدل عصبی Moonshine ONNX نصب نشده است. از بخش «مدل‌ها» نسخه Tiny یا Base را دانلود کنید."
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
-                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg)
-                        return@launch
-                    }
-                    if (!app.modelManager.hasEnoughRamForModel(modelDir)) {
+                        val msg = "مدل عصبی سازگار Moonshine ONNX نصب نشده است. از بخش «مدل‌ها» نسخه جدید ۵ فایلی (Tiny یا Base) را دانلود کنید."
+                        if (voskFallbackDir != null) {
+                            ServiceStateBus.update {
+                                it.copy(silenceWarning = "مدل جدید Moonshine نصب نیست؛ موقتاً با Vosk ادامه می‌دهیم.")
+                            }
+                            VoskSpeechProcessor(voskFallbackDir, speechConfig, deduplicator) { emission ->
+                                handleSpeechEmission(emission)
+                            }
+                        } else {
+                            overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
+                            stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                            return@launch
+                        }
+                    } else if (!app.modelManager.hasEnoughRamForModel(modelDir)) {
                         val msg = "حافظه RAM آزاد گوشی برای مدل Moonshine کافی نیست. برنامه‌های پس‌زمینه را ببندید یا از Vosk سبک استفاده کنید."
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
-                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg)
-                        return@launch
-                    }
-                    try {
-                        ServiceStateBus.update {
-                            it.copy(status = PipelineStatus.RECOGNIZING_SPEECH, statusDetail = "در حال بارگذاری مدل عصبی Moonshine...")
+                        if (voskFallbackDir != null) {
+                            ServiceStateBus.update {
+                                it.copy(silenceWarning = "کمبود RAM برای Moonshine؛ موقتاً با Vosk ادامه می‌دهیم.")
+                            }
+                            VoskSpeechProcessor(voskFallbackDir, speechConfig, deduplicator) { emission ->
+                                handleSpeechEmission(emission)
+                            }
+                        } else {
+                            overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
+                            stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                            return@launch
                         }
-                        MoonshineSpeechProcessor(
-                            modelDir = modelDir,
-                            scope = serviceScope,
-                            config = speechConfig,
-                            deduplicator = deduplicator
-                        ) { emission ->
-                            handleSpeechEmission(emission)
+                    } else {
+                        try {
+                            ServiceStateBus.update {
+                                it.copy(status = PipelineStatus.RECOGNIZING_SPEECH, statusDetail = "در حال بارگذاری مدل عصبی Moonshine...")
+                            }
+                            MoonshineSpeechProcessor(
+                                modelDir = modelDir,
+                                scope = serviceScope,
+                                config = speechConfig,
+                                deduplicator = deduplicator
+                            ) { emission ->
+                                handleSpeechEmission(emission)
+                            }
+                        } catch (t: Throwable) {
+                            if (t is CancellationException) throw t
+                            val errDesc = t.localizedMessage ?: "فایل مدل کامل نیست"
+                            Log.e(TAG, "Moonshine failed to initialize", t)
+                            if (voskFallbackDir != null) {
+                                ServiceStateBus.update {
+                                    it.copy(silenceWarning = "خطا در بارگذاری Moonshine ($errDesc)؛ موقتاً با Vosk ادامه می‌دهیم.")
+                                }
+                                VoskSpeechProcessor(voskFallbackDir, speechConfig, deduplicator) { emission ->
+                                    handleSpeechEmission(emission)
+                                }
+                            } else {
+                                val msg = "خطا در بارگذاری مدل Moonshine: $errDesc — لطفاً از بخش «مدل‌ها» نسخه جدید را دانلود کنید یا Vosk را انتخاب نمایید."
+                                overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
+                                stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                                return@launch
+                            }
                         }
-                    } catch (e: OutOfMemoryError) {
-                        val msg = "کمبود حافظه RAM هنگام بارگذاری Moonshine ONNX؛ از نسخه Tiny یا Vosk سبک استفاده کنید."
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
-                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg)
-                        return@launch
-                    } catch (e: Exception) {
-                        val msg = "خطا در بارگذاری مدل Moonshine: ${e.localizedMessage ?: "فایل مدل کامل نیست"}"
-                        ServiceStateBus.setRunning(false, mode, PipelineStatus.MODEL_ERROR, msg)
-                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg)
-                        return@launch
                     }
                 }
                 SpeechEngineType.GEMINI_AUDIO_ONLINE -> {
@@ -489,10 +507,10 @@ class SubtitleForegroundService : Service() {
 
             val captureSource: AudioCaptureSource = if (mode == CaptureMode.INTERNAL_AUDIO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val proj = mediaProjection ?: run {
-                    stopPipelineAndService("دسترسی MediaProjection در دسترس نیست")
+                    stopPipelineAndService("دسترسی MediaProjection در دسترس نیست", PipelineStatus.PERMISSION_ERROR)
                     return@launch
                 }
-                InternalAudioCaptureSource(proj)
+                InternalAudioCaptureSource(applicationContext, proj)
             } else {
                 MicrophoneAudioCaptureSource()
             }
@@ -520,26 +538,49 @@ class SubtitleForegroundService : Service() {
                         val warning = if (silent) {
                             if (mode == CaptureMode.INTERNAL_AUDIO) {
                                 if (allZeros) {
-                                    "اپ مبدأ (مثل اپ رسمی یوتیوب) ضبط صدای داخلی را مسدود کرده است! ویدیو را در مرورگر Chrome باز کنید یا از حالت «میکروفون» استفاده کنید."
+                                    "اپ مبدأ ضبط صدای داخلی را مسدود کرده است! ویدیو را در Chrome باز کنید یا از حالت «میکروفون» استفاده کنید."
                                 } else {
-                                    "صدای پخش بسیار ضعیف است یا ویدیو متوقف شده است."
+                                    "در انتظار پخش صدا از مرورگر یا پخش‌کننده..."
                                 }
                             } else {
                                 "صدایی از میکروفون دریافت نمی‌شود."
                             }
                         } else null
                         ServiceStateBus.update { it.copy(silenceWarning = warning) }
+                        val stateSnap = ServiceStateBus.state.value
                         if (silent) {
                             val shortHint = if (mode == CaptureMode.INTERNAL_AUDIO) {
                                 if (allZeros) {
                                     "اپ مبدأ صدا را مسدود کرده؛ در Chrome پخش کنید یا میکروفون را بزنید."
                                 } else {
-                                    "صدایی از برنامه دریافت نمی‌شود..."
+                                    "در انتظار پخش صدا از برنامه..."
                                 }
                             } else {
                                 "در انتظار گفتار از میکروفون..."
                             }
-                            overlayController.updateContent(PipelineStatus.CAPTURING_AUDIO, "", shortHint, privacyBadge = privacyBadge)
+                            if (stateSnap.currentPersian.isNotBlank() && lastRenderedSeq.get() > 0L) {
+                                overlayController.updateContent(
+                                    PipelineStatus.SHOWING_SUBTITLE,
+                                    stateSnap.currentEnglish,
+                                    stateSnap.currentPersian,
+                                    warning = shortHint,
+                                    privacyBadge = privacyBadge
+                                )
+                            } else {
+                                overlayController.updateContent(
+                                    PipelineStatus.CAPTURING_AUDIO,
+                                    "",
+                                    shortHint,
+                                    privacyBadge = privacyBadge
+                                )
+                            }
+                        } else if (lastRenderedSeq.get() == 0L) {
+                            overlayController.updateContent(
+                                PipelineStatus.CAPTURING_AUDIO,
+                                "",
+                                "در حال گوش دادن...",
+                                privacyBadge = privacyBadge
+                            )
                         }
                     }
                 )
@@ -580,9 +621,8 @@ class SubtitleForegroundService : Service() {
                 ServiceStateBus.update { it.copy(audioLevelRms = rms) }
             },
             onFatalError = { err ->
-                ServiceStateBus.setRunning(false, CaptureMode.MICROPHONE, PipelineStatus.MODEL_ERROR, err)
                 overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", err, privacyBadge = currentPrivacyLabel())
-                stopPipelineAndService(err)
+                stopPipelineAndService(err, PipelineStatus.MODEL_ERROR)
             }
         )
         androidSpeechEngine = engine
