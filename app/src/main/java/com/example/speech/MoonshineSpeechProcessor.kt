@@ -15,6 +15,7 @@ import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -146,10 +147,10 @@ class MoonshineSpeechProcessor(
 
     companion object {
         private const val SAMPLE_RATE = 16_000
-        private const val PRE_ROLL_MAX_SAMPLES = 3_200 // 200ms
-        private const val MIN_SPEECH_SAMPLES = 8_800 // 0.55s
-        private const val MAX_CHUNK_SAMPLES = 96_000 // 6.0s
-        private const val SILENCE_FLUSH_MS = 650L
+        private const val PRE_ROLL_MAX_SAMPLES = 2_400 // 150ms
+        private const val MIN_SPEECH_SAMPLES = 6_400 // 0.40s
+        private const val MAX_CHUNK_SAMPLES = 44_000 // 2.75s
+        private const val SILENCE_FLUSH_MS = 420L
 
         internal fun findFile(dir: File, vararg names: String): File? {
             return names.map { File(dir, it) }.firstOrNull { it.isFile && it.length() > 1024L }
@@ -176,6 +177,7 @@ class MoonshineSpeechProcessor(
 
     private val inferenceMutex = Mutex()
     private val released = AtomicBoolean(false)
+    private val queuedChunkSeq = AtomicLong(0L)
     private var activeJob: Job? = null
 
     private var preRoll = FloatArray(PRE_ROLL_MAX_SAMPLES)
@@ -310,14 +312,17 @@ class MoonshineSpeechProcessor(
         val chunk = activeBuffer.copyOf(activeCount)
         resetActiveBuffer()
 
+        val myChunkSeq = queuedChunkSeq.incrementAndGet()
         activeJob = scope.launch(Dispatchers.IO) {
-            runInferenceAndEmit(chunk)
+            runInferenceAndEmit(chunk, myChunkSeq)
         }
     }
 
-    private suspend fun runInferenceAndEmit(audioSamples: FloatArray) {
+    private suspend fun runInferenceAndEmit(audioSamples: FloatArray, chunkSeq: Long) {
         inferenceMutex.withLock {
             if (released.get()) return
+            // Drop stale intermediate chunks if speech fell 2+ chunks behind CPU inference
+            if (queuedChunkSeq.get() - chunkSeq >= 2L) return
             val ortEnv = env ?: return
             val prepSess = preprocessSession ?: return
             val encSess = encodeSession ?: return
@@ -360,7 +365,7 @@ class MoonshineSpeechProcessor(
                     encSess.run(encInputs).use { encResult ->
                         val contextTensor = encResult.get(0) as? OnnxTensor ?: return
                         val durationSec = audioSamples.size.toDouble() / SAMPLE_RATE.toDouble()
-                        val maxTokens = (durationSec * 9.0 + 8.0).toInt().coerceIn(16, 80)
+                        val maxTokens = (durationSec * 7.0 + 5.0).toInt().coerceIn(10, 42)
 
                         val generated = ArrayList<Long>(maxTokens)
                         var currentLen = 1L
@@ -638,7 +643,8 @@ class MoonshineSpeechProcessor(
         if (!released.get() && hasSpeechInBuffer && activeCount >= MIN_SPEECH_SAMPLES) {
             val chunk = activeBuffer.copyOf(activeCount)
             resetActiveBuffer()
-            runInferenceAndEmit(chunk)
+            val seq = queuedChunkSeq.incrementAndGet()
+            runInferenceAndEmit(chunk, seq)
         }
     }
 

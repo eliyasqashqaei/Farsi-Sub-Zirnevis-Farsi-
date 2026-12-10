@@ -241,4 +241,38 @@ class ExampleUnitTest {
         )
         assertEquals(160 * 2, out16kFrom44k.size)
     }
+
+    @Test
+    fun geminiRestClient_ranksCurrentFlashModelsAndFiltersDeprecatedOnes() {
+        val raw = listOf(
+            "models/gemini-2.5-flash",
+            "models/gemini-2.0-flash",
+            "models/gemini-1.5-pro",
+            "models/gemini-3.5-flash-lite",
+            "models/gemini-3.8-flash",
+            "models/gemini-4-hydrogen",
+            "models/gemini-3.1-flash-tts-preview",
+            "models/gemini-nano-banana-2.1-image"
+        )
+        val ranked = com.example.translation.GeminiRestClient.rankFlashModelIds(raw)
+        assertEquals("gemini-3.5-flash-lite", ranked.first())
+        assertTrue(ranked.contains("gemini-3.8-flash"))
+        assertTrue(ranked.contains("gemini-4-hydrogen"))
+        assertFalse(ranked.contains("gemini-2.5-flash"))
+        assertFalse(ranked.contains("gemini-2.0-flash"))
+        assertFalse(ranked.contains("gemini-1.5-pro"))
+        assertFalse(ranked.contains("gemini-3.1-flash-tts-preview"))
+    }
+
+    @Test
+    fun subtitleLatencyGuards_skipStaleQueuedFinalsAndFlushFast() {
+        assertFalse(com.example.service.SubtitleForegroundService.shouldSkipStaleFinal(5L, 5L))
+        assertFalse(com.example.service.SubtitleForegroundService.shouldSkipStaleFinal(5L, 6L))
+        assertTrue(com.example.service.SubtitleForegroundService.shouldSkipStaleFinal(5L, 7L))
+
+        val segmenter = SentenceSegmenter()
+        segmenter.addUtterance("hello there", nowMs = 1000L)
+        assertNull(segmenter.onAudioTick(isSilent = true, nowMs = 1300L))
+        assertEquals("Hello there.", segmenter.onAudioTick(isSilent = true, nowMs = 1480L))
+    }
 }

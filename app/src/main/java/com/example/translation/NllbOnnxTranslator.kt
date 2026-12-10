@@ -129,7 +129,7 @@ class NllbOnnxTranslator {
                             ?: encResult.get(0)) as? OnnxTensor
                             ?: throw IllegalStateException("خروجی Encoder مدل NLLB نامعتبر است")
 
-                        val maxNewTokens = (inputIds.size * 2 + 12).coerceIn(24, 96)
+                        val maxNewTokens = (inputIds.size * 2 + 6).coerceIn(10, 46)
                         val generatedIds = runner.decodeGreedy(
                             initialDecoderIds = longArrayOf(eosId, pesArabId),
                             encoderHiddenStates = hiddenTensor,

@@ -26,6 +26,7 @@ import com.example.FarsiSubApp
 import com.example.MainActivity
 import com.example.R
 import com.example.audio.AudioCaptureSource
+import com.example.audio.AudioFrame
 import com.example.audio.InternalAudioCaptureSource
 import com.example.audio.MicrophoneAudioCaptureSource
 import com.example.model.CaptureMode
@@ -111,6 +112,37 @@ class SubtitleForegroundService : Service() {
             }
             context.startService(intent)
         }
+
+        fun shouldSkipStaleFinal(myFinalSeq: Long, latestFinalSeq: Long): Boolean {
+            return (latestFinalSeq - myFinalSeq) >= 2L
+        }
+    }
+
+    private class SwitchableSpeechProcessor(
+        initial: StreamingSpeechProcessor
+    ) : StreamingSpeechProcessor {
+        @Volatile
+        private var delegate: StreamingSpeechProcessor? = initial
+
+        override suspend fun processAudioFrame(frame: AudioFrame) {
+            delegate?.processAudioFrame(frame)
+        }
+
+        override suspend fun flush() {
+            delegate?.flush()
+        }
+
+        fun swapTo(next: StreamingSpeechProcessor) {
+            val prev = delegate
+            delegate = next
+            runCatching { prev?.release() }
+        }
+
+        override fun release() {
+            val prev = delegate
+            delegate = null
+            runCatching { prev?.release() }
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -124,16 +156,21 @@ class SubtitleForegroundService : Service() {
 
     private var mediaProjection: MediaProjection? = null
     private var audioCaptureSource: AudioCaptureSource? = null
-    private var speechProcessor: StreamingSpeechProcessor? = null
+    private var speechProcessor: SwitchableSpeechProcessor? = null
     private var androidSpeechEngine: AndroidSystemSpeechEngine? = null
 
     private val utteranceSeq = AtomicLong(0L)
+    private val finalUtteranceSeq = AtomicLong(0L)
     private val lastRenderedSeq = AtomicLong(0L)
     private var lastPartialTranslateTimeMs = 0L
     private var currentMode: CaptureMode? = null
     private var currentAppearance = SubtitleAppearance()
     private var currentSpeechConfig = SpeechConfig()
     private var currentTranslationConfig = TranslationConfig()
+    @Volatile
+    private var sessionTranslationOverride: TranslationMode? = null
+    @Volatile
+    private var sessionSpeechNotice: String? = null
     private var isOverlayCurrentlyVisible = false
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -242,9 +279,14 @@ class SubtitleForegroundService : Service() {
         startActivity(intent)
     }
 
+    private fun effectiveTranslationMode(): TranslationMode {
+        return sessionTranslationOverride ?: currentTranslationConfig.mode
+    }
+
     private fun currentPrivacyLabel(): String {
-        val speechOnline = currentSpeechConfig.engineType == SpeechEngineType.GEMINI_AUDIO_ONLINE
-        val transOnline = currentTranslationConfig.mode.sendsDataOnline
+        val speechOnline = currentSpeechConfig.engineType == SpeechEngineType.GEMINI_AUDIO_ONLINE &&
+            sessionSpeechNotice == null
+        val transOnline = effectiveTranslationMode().sendsDataOnline
         return if (speechOnline || transOnline) "آنلاین" else "آفلاین"
     }
 
@@ -315,7 +357,10 @@ class SubtitleForegroundService : Service() {
         val app = application as FarsiSubApp
         deduplicator.reset()
         utteranceSeq.set(0L)
+        finalUtteranceSeq.set(0L)
         lastRenderedSeq.set(0L)
+        sessionTranslationOverride = null
+        sessionSpeechNotice = null
 
         showOverlayIfPermitted()
 
@@ -364,19 +409,74 @@ class SubtitleForegroundService : Service() {
             }
 
             val voskFallbackDir = app.modelManager.getBestAvailableVoskModelDir(speechConfig.selectedVoskModelId)
-            val processor: StreamingSpeechProcessor = when (effectiveEngine) {
+            val moonshineFallbackDir = app.modelManager.getBestAvailableMoonshineModelDir(speechConfig.selectedMoonshineModelId)
+            lateinit var switchableProcessor: SwitchableSpeechProcessor
+
+            val handleGeminiFailure: (String) -> Unit = { errMsg ->
+                serviceScope.launch(Dispatchers.Default) {
+                    val fallbackCreated: Pair<StreamingSpeechProcessor, String>? = runCatching {
+                        when {
+                            voskFallbackDir != null && app.modelManager.hasEnoughRamForModel(voskFallbackDir) -> {
+                                VoskSpeechProcessor(voskFallbackDir, speechConfig, deduplicator) { emission ->
+                                    handleSpeechEmission(emission)
+                                } to "Vosk آفلاین"
+                            }
+                            moonshineFallbackDir != null && app.modelManager.hasEnoughRamForModel(moonshineFallbackDir) -> {
+                                MoonshineSpeechProcessor(
+                                    modelDir = moonshineFallbackDir,
+                                    scope = serviceScope,
+                                    config = speechConfig,
+                                    deduplicator = deduplicator
+                                ) { emission ->
+                                    handleSpeechEmission(emission)
+                                } to "Moonshine ONNX"
+                            }
+                            else -> null
+                        }
+                    }.getOrNull()
+
+                    if (fallbackCreated != null) {
+                        val (nextProc, nextLabel) = fallbackCreated
+                        switchableProcessor.swapTo(nextProc)
+                        if (currentTranslationConfig.mode == TranslationMode.ONLINE_GEMINI) {
+                            sessionTranslationOverride = if (translator.isNetworkAvailable()) {
+                                TranslationMode.ONLINE_FREE_WEB
+                            } else {
+                                TranslationMode.AUTO_SMART
+                            }
+                        }
+                        val notice = "خطای Gemini؛ ادامه خودکار با $nextLabel + ترجمه جایگزین"
+                        sessionSpeechNotice = notice
+                        ServiceStateBus.update {
+                            it.copy(
+                                status = PipelineStatus.CAPTURING_AUDIO,
+                                silenceWarning = notice,
+                                statusDetail = errMsg
+                            )
+                        }
+                        overlayController.updateContent(
+                            PipelineStatus.CAPTURING_AUDIO,
+                            "",
+                            notice,
+                            privacyBadge = currentPrivacyLabel()
+                        )
+                    } else {
+                        pauseCaptureShowingOverlayError(errMsg, PipelineStatus.NETWORK_ERROR)
+                    }
+                }
+            }
+
+            val initialProcessor: StreamingSpeechProcessor = when (effectiveEngine) {
                 SpeechEngineType.VOSK_OFFLINE -> {
                     val modelDir = voskFallbackDir
                     if (modelDir == null) {
                         val msg = "مدل آفلاین انگلیسی Vosk نصب نشده است. از بخش مدیریت مدل‌ها دانلود کنید یا موتور آنلاین را انتخاب نمایید."
-                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                        pauseCaptureShowingOverlayError(msg, PipelineStatus.MODEL_ERROR)
                         return@launch
                     }
                     if (!app.modelManager.hasEnoughRamForModel(modelDir)) {
                         val msg = "حافظه RAM آزاد گوشی برای بارگذاری مدل گفتار کافی نیست. برنامه‌های پس‌زمینه را ببندید یا از مدل سبک ۴۰ مگابایتی استفاده کنید."
-                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                        pauseCaptureShowingOverlayError(msg, PipelineStatus.MODEL_ERROR)
                         return@launch
                     }
                     try {
@@ -388,18 +488,16 @@ class SubtitleForegroundService : Service() {
                         }
                     } catch (e: OutOfMemoryError) {
                         val msg = "کمبود حافظه RAM هنگام بارگذاری مدل Vosk؛ از مدل سبک ۴۰ مگابایتی استفاده کنید."
-                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                        pauseCaptureShowingOverlayError(msg, PipelineStatus.MODEL_ERROR)
                         return@launch
                     } catch (e: Exception) {
                         val msg = "خطا در بارگذاری مدل گفتار: ${e.localizedMessage ?: "مدل آسیب دیده است"}"
-                        overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                        stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                        pauseCaptureShowingOverlayError(msg, PipelineStatus.MODEL_ERROR)
                         return@launch
                     }
                 }
                 SpeechEngineType.MOONSHINE_ONNX -> {
-                    val modelDir = app.modelManager.getBestAvailableMoonshineModelDir(speechConfig.selectedMoonshineModelId)
+                    val modelDir = moonshineFallbackDir
                     if (modelDir == null) {
                         val msg = "مدل عصبی سازگار Moonshine ONNX نصب نشده است. از بخش «مدل‌ها» نسخه جدید ۵ فایلی (Tiny یا Base) را دانلود کنید."
                         if (voskFallbackDir != null) {
@@ -410,8 +508,7 @@ class SubtitleForegroundService : Service() {
                                 handleSpeechEmission(emission)
                             }
                         } else {
-                            overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                            stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                            pauseCaptureShowingOverlayError(msg, PipelineStatus.MODEL_ERROR)
                             return@launch
                         }
                     } else if (!app.modelManager.hasEnoughRamForModel(modelDir)) {
@@ -424,8 +521,7 @@ class SubtitleForegroundService : Service() {
                                 handleSpeechEmission(emission)
                             }
                         } else {
-                            overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                            stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                            pauseCaptureShowingOverlayError(msg, PipelineStatus.MODEL_ERROR)
                             return@launch
                         }
                     } else {
@@ -454,8 +550,7 @@ class SubtitleForegroundService : Service() {
                                 }
                             } else {
                                 val msg = "خطا در بارگذاری مدل Moonshine: $errDesc — لطفاً از بخش «مدل‌ها» نسخه جدید را دانلود کنید یا Vosk را انتخاب نمایید."
-                                overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", msg, privacyBadge = privacyBadge)
-                                stopPipelineAndService(msg, PipelineStatus.MODEL_ERROR)
+                                pauseCaptureShowingOverlayError(msg, PipelineStatus.MODEL_ERROR)
                                 return@launch
                             }
                         }
@@ -464,8 +559,7 @@ class SubtitleForegroundService : Service() {
                 SpeechEngineType.GEMINI_AUDIO_ONLINE -> {
                     if (!translator.isNetworkAvailable()) {
                         val msg = "برای موتور صوتی آنلاین Gemini اتصال اینترنت لازم است"
-                        overlayController.updateContent(PipelineStatus.NETWORK_ERROR, "", msg, privacyBadge = "آنلاین")
-                        stopPipelineAndService(msg, PipelineStatus.NETWORK_ERROR)
+                        pauseCaptureShowingOverlayError(msg, PipelineStatus.NETWORK_ERROR)
                         return@launch
                     }
                     GeminiAudioSpeechProcessor(
@@ -475,10 +569,7 @@ class SubtitleForegroundService : Service() {
                         apiKeyProvider = { currentTranslationConfig.geminiApiKey },
                         deduplicator = deduplicator,
                         onEmission = { emission -> handleSpeechEmission(emission) },
-                        onFatalError = { errMsg ->
-                            overlayController.updateContent(PipelineStatus.NETWORK_ERROR, "", errMsg, privacyBadge = "آنلاین")
-                            stopPipelineAndService(errMsg, PipelineStatus.NETWORK_ERROR)
-                        }
+                        onFatalError = handleGeminiFailure
                     )
                 }
                 SpeechEngineType.ANDROID_SPEECH -> {
@@ -495,15 +586,14 @@ class SubtitleForegroundService : Service() {
                             apiKeyProvider = { currentTranslationConfig.geminiApiKey },
                             deduplicator = deduplicator,
                             onEmission = { emission -> handleSpeechEmission(emission) },
-                            onFatalError = { errMsg ->
-                                overlayController.updateContent(PipelineStatus.NETWORK_ERROR, "", errMsg, privacyBadge = "آنلاین")
-                                stopPipelineAndService(errMsg, PipelineStatus.NETWORK_ERROR)
-                            }
+                            onFatalError = handleGeminiFailure
                         )
                     }
                 }
             }
-            speechProcessor = processor
+            switchableProcessor = SwitchableSpeechProcessor(initialProcessor)
+            speechProcessor = switchableProcessor
+            val processor: StreamingSpeechProcessor = switchableProcessor
 
             val captureSource: AudioCaptureSource = if (mode == CaptureMode.INTERNAL_AUDIO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val proj = mediaProjection ?: run {
@@ -638,11 +728,16 @@ class SubtitleForegroundService : Service() {
             return
         }
         val mySeq = utteranceSeq.incrementAndGet()
+        val myFinalSeq = if (!emission.isPartial) finalUtteranceSeq.incrementAndGet() else 0L
         val now = System.currentTimeMillis()
         val privacyBadge = currentPrivacyLabel()
+        val activeTranslationMode = effectiveTranslationMode()
 
+        // Avoid running heavy NLLB-200 ONNX on partial phrases; show live English preview immediately
         if (emission.isPartial && emission.persianOverride == null) {
-            if (now - lastPartialTranslateTimeMs < 550L) {
+            if (activeTranslationMode == TranslationMode.OFFLINE_NLLB_ONNX ||
+                now - lastPartialTranslateTimeMs < 550L
+            ) {
                 ServiceStateBus.update {
                     it.copy(status = PipelineStatus.RECOGNIZING_SPEECH, currentEnglish = emission.englishText)
                 }
@@ -683,16 +778,27 @@ class SubtitleForegroundService : Service() {
         ServiceStateBus.update {
             it.copy(status = PipelineStatus.TRANSLATING, currentEnglish = emission.englishText)
         }
+        overlayController.updateContent(
+            PipelineStatus.TRANSLATING,
+            emission.englishText,
+            ServiceStateBus.state.value.currentPersian,
+            warning = sessionSpeechNotice,
+            privacyBadge = privacyBadge
+        )
 
         translationMutex.withLock {
-            // Skip stale partial if a newer utterance has already arrived
+            // Skip stale partial if any newer utterance has already arrived
             if (emission.isPartial && mySeq < utteranceSeq.get()) {
+                return@withLock
+            }
+            // Skip stale backlog final sentences when speech has moved 2+ sentences ahead
+            if (!emission.isPartial && shouldSkipStaleFinal(myFinalSeq, finalUtteranceSeq.get())) {
                 return@withLock
             }
             try {
                 val result = translator.translate(
                     englishText = emission.englishText,
-                    mode = currentTranslationConfig.mode,
+                    mode = activeTranslationMode,
                     geminiApiKey = currentTranslationConfig.geminiApiKey
                 )
                 val latency = System.currentTimeMillis() - startTime
@@ -709,7 +815,7 @@ class SubtitleForegroundService : Service() {
                         PipelineStatus.SHOWING_SUBTITLE,
                         emission.englishText,
                         result.persianText,
-                        warning = result.networkWarning,
+                        warning = result.networkWarning ?: sessionSpeechNotice,
                         privacyBadge = if (result.isOffline) "آفلاین" else "آنلاین"
                     )
                     if (result.networkWarning != null) {
@@ -775,6 +881,24 @@ class SubtitleForegroundService : Service() {
             runCatching { it.stop() }
         }
         mediaProjection = null
+    }
+
+    private fun pauseCaptureShowingOverlayError(reason: String, status: PipelineStatus) {
+        stopActivePipelineOnly()
+        showOverlayIfPermitted()
+        overlayController.updateContent(
+            status = status,
+            english = "",
+            persian = reason,
+            privacyBadge = "خطا"
+        )
+        ServiceStateBus.setRunning(
+            running = false,
+            mode = null,
+            status = status,
+            detail = reason
+        )
+        ServiceStateBus.update { it.copy(isOverlayVisible = isOverlayCurrentlyVisible) }
     }
 
     private fun stopPipelineAndService(reason: String, status: PipelineStatus = PipelineStatus.READY) {

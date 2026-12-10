@@ -126,6 +126,13 @@ class OnnxSeq2SeqRunner(
                         if (hasUseCacheBranch && pastKvSpecs.isNotEmpty()) {
                             val nextKv = HashMap<String, OnnxTensor>(pastKvSpecs.size)
                             for (spec in pastKvSpecs) {
+                                if (spec.isEncoderKv) {
+                                    val prevEncoder = currentKv.remove(spec.inputName)
+                                    if (prevEncoder != null) {
+                                        nextKv[spec.inputName] = prevEncoder
+                                        continue
+                                    }
+                                }
                                 val presentOpt = result.get(spec.presentName)
                                 val presentTensor = presentOpt.orElse(null) as? OnnxTensor
                                 val presentSeqLen = (presentTensor?.info as? TensorInfo)?.shape?.getOrNull(2) ?: 0L
@@ -133,11 +140,6 @@ class OnnxSeq2SeqRunner(
                                     // Copy tensor data so we can safely close OrtSession.Result
                                     val copied = cloneFloatTensor(presentTensor)
                                     nextKv[spec.inputName] = copied
-                                } else if (spec.isEncoderKv) {
-                                    val prevEncoder = currentKv.remove(spec.inputName)
-                                    if (prevEncoder != null) {
-                                        nextKv[spec.inputName] = prevEncoder
-                                    }
                                 }
                             }
                             // Close superseded KV tensors

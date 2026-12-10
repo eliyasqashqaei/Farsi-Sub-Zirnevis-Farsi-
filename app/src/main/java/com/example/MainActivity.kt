@@ -406,6 +406,8 @@ fun FarsiSubRoot(
                             onPartialResultsChanged = viewModel::setPartialResults,
                             onSentenceModeChanged = viewModel::setSentenceMode,
                             onSelectTranslationMode = viewModel::setTranslationMode,
+                            onApplyKeylessOnlinePreset = viewModel::applyKeylessOnlinePreset,
+                            onApplyFastOfflinePreset = viewModel::applyFastOfflinePreset,
                             onGeminiApiKeyChanged = viewModel::setGeminiApiKey,
                             onDownloadSpeechModel = viewModel::downloadSpeechModel,
                             onCancelDownload = { viewModel.cancelModelDownload(resetPartial = false) },

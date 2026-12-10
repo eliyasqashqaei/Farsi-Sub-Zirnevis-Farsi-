@@ -13,13 +13,19 @@ import android.util.Log
 import com.example.audio.AudioFrame
 import com.example.audio.WavEncoder
 import com.example.model.SpeechConfig
+import com.example.translation.FirebaseAiLogicHelper
+import com.example.translation.GeminiAuthException
+import com.example.translation.GeminiRestClient
 import com.example.translation.PersianPostProcessor
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -28,13 +34,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Model
@@ -120,7 +122,7 @@ class VoskSpeechProcessor(
             }
         } else if (config.partialResultsEnabled) {
             val now = System.currentTimeMillis()
-            if (now - lastPartialEmitTimeMs >= 260L) {
+            if (now - lastPartialEmitTimeMs >= 220L) {
                 val partial = parseVoskField(rec.partialResult, "partial")
                 deduplicator.shouldEmitPartial(partial, config.antiRepeatEnabled)?.let { partialText ->
                     lastPartialEmitTimeMs = now
@@ -242,18 +244,30 @@ class GeminiAudioSpeechProcessor(
         return runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
     }
 
-    private val model by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-2.5-flash",
+    private fun createFirebaseModel(modelName: String, level: ThinkingLevel): GenerativeModel {
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
+                maxOutputTokens = 4096
                 temperature = 0.2f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             }
         )
     }
 
-    private val pcmBuffer = ByteArrayOutputStream(112_000)
+    private val primaryModel by lazy {
+        createFirebaseModel(FirebaseAiLogicHelper.PRIMARY_MODEL, ThinkingLevel.LOW)
+    }
+
+    private val fallbackModel by lazy {
+        createFirebaseModel(FirebaseAiLogicHelper.FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+    }
+
+    private val pcmBuffer = ByteArrayOutputStream(96_000)
     private var voicedFramesCount = 0
     private var chunkStartMs = System.currentTimeMillis()
     private val inFlight = AtomicBoolean(false)
@@ -266,7 +280,7 @@ class GeminiAudioSpeechProcessor(
         if (apiKeyProvider().isBlank() && !hasFirebaseApp()) {
             fatalStopped.set(true)
             onFatalError(
-                "موتور صوتی آنلاین Gemini نیاز به کلید API دارد. برای استفاده رایگان بدون کلید، موتور گفتار را روی Vosk یا Moonshine و ترجمه را روی «آنلاین رایگان» بگذارید."
+                "موتور صوتی آنلاین Gemini نیاز به کلید API دارد. برای استفاده رایگان بدون کلید، موتور گفتار را روی Vosk یا Moonshine و ترجمه را روی «آنلاین سریع و رایگان» بگذارید."
             )
         }
     }
@@ -279,8 +293,8 @@ class GeminiAudioSpeechProcessor(
         pcmBuffer.write(frame.pcmBytes, 0, frame.bytesRead)
 
         val elapsedMs = System.currentTimeMillis() - chunkStartMs
-        val maxBytes = 16000 * 2 * 3 // ~3 seconds of 16kHz PCM16 mono
-        if ((pcmBuffer.size() >= maxBytes || (elapsedMs >= 3200L && voicedFramesCount >= 3)) && !inFlight.get()) {
+        val maxBytes = 16000 * 2 * 2 + 16000 // ~2.5 seconds of 16kHz PCM16 mono
+        if ((pcmBuffer.size() >= maxBytes || (elapsedMs >= 2600L && voicedFramesCount >= 3)) && !inFlight.get()) {
             dispatchCurrentChunk()
         } else if (pcmBuffer.size() > maxBytes * 2) {
             pcmBuffer.reset()
@@ -307,21 +321,31 @@ class GeminiAudioSpeechProcessor(
                 val raw = if (userKey.isNotEmpty()) {
                     callGeminiRestAudio(wavBytes, userKey)
                 } else if (hasFirebaseApp()) {
-                    val response = withTimeout(18_000L) {
-                        model.generateContent(
-                            content {
-                                inlineData(wavBytes, "audio/wav")
-                                text(
-                                    "Transcribe any English speech in this short audio clip and translate it into natural, concise Persian subtitles. If there is only music, noise, or silence, return empty strings."
-                                )
-                            }
+                    val promptContent = content {
+                        inlineData(wavBytes, "audio/wav")
+                        text(
+                            "Transcribe any English speech in this short audio clip and translate it into natural, concise Persian subtitles. If there is only music, noise, or silence, return empty strings."
                         )
                     }
-                    response.text ?: return@launch
+                    FirebaseAiLogicHelper.runWithFallback(
+                        primary = primaryModel,
+                        fallback = fallbackModel,
+                        primaryTimeoutMs = 20_000L,
+                        fallbackTimeoutMs = 25_000L
+                    ) { model ->
+                        val buffer = StringBuilder()
+                        model.generateContentStream(promptContent).collect { chunk ->
+                            val delta = chunk.text
+                            if (!delta.isNullOrEmpty()) {
+                                buffer.append(delta)
+                            }
+                        }
+                        buffer.toString()
+                    }
                 } else {
                     if (fatalStopped.compareAndSet(false, true)) {
                         onFatalError(
-                            "موتور صوتی Gemini در این نسخه بدون کلید API فعال نیست. از «Vosk آفلاین» استفاده کنید."
+                            "موتور صوتی Gemini در این نسخه بدون کلید API فعال نیست. از «Vosk یا Moonshine» + «ترجمه آنلاین رایگان» استفاده کنید."
                         )
                     }
                     return@launch
@@ -351,6 +375,14 @@ class GeminiAudioSpeechProcessor(
                         )
                     )
                 }
+            } catch (e: TimeoutCancellationException) {
+                consecutiveErrors++
+                Log.w(TAG, "Gemini audio timed out (#$consecutiveErrors)", e)
+                if (!hasSucceededOnce && consecutiveErrors >= 2 && fatalStopped.compareAndSet(false, true)) {
+                    onFatalError(
+                        "پاسخ سرور Gemini طولانی شد (Timeout). اینترنت یا VPN را بررسی کنید، یا ترکیب «Vosk + ترجمه آنلاین رایگان» را بزنید."
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GeminiAuthException) {
@@ -361,11 +393,15 @@ class GeminiAudioSpeechProcessor(
             } catch (e: Exception) {
                 consecutiveErrors++
                 Log.w(TAG, "Gemini chunk error #$consecutiveErrors", e)
-                if (!hasSucceededOnce && consecutiveErrors >= 3 && fatalStopped.compareAndSet(false, true)) {
-                    val detail = e.localizedMessage?.take(90) ?: "خطای ارتباط با سرور"
-                    onFatalError(
-                        "اتصال به Gemini برقرار نشد ($detail). در صورت محدودیت منطقه VPN را روشن کنید، یا موتور گفتار Vosk/Moonshine + «ترجمه آنلاین رایگان» را برگزینید."
-                    )
+                val threshold = if (userKey.isEmpty() && e.message.orEmpty().contains("403")) 1 else 2
+                if (!hasSucceededOnce && consecutiveErrors >= threshold && fatalStopped.compareAndSet(false, true)) {
+                    val rawDetail = e.localizedMessage ?: "خطای ارتباط با سرور"
+                    val friendly = if (userKey.isEmpty() && (rawDetail.contains("403") || rawDetail.contains("App Check", ignoreCase = true))) {
+                        "اتصال بدون کلید Gemini در این فایل نصب (APK) توسط App Check تأیید نشد؛ کلید API شخصی بزنید یا از ترکیب رایگان «Vosk/Moonshine + ترجمه آنلاین رایگان» استفاده کنید."
+                    } else {
+                        "اتصال به Gemini برقرار نشد (${rawDetail.take(100)}). در صورت نیاز VPN یا کلید API را بررسی کنید."
+                    }
+                    onFatalError(friendly)
                 }
             } finally {
                 inFlight.set(false)
@@ -374,62 +410,30 @@ class GeminiAudioSpeechProcessor(
     }
 
     private suspend fun callGeminiRestAudio(wavBytes: ByteArray, apiKey: String): String {
-        return withContext(Dispatchers.IO) {
-            val base64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
-            val prompt =
-                "Transcribe any English speech in this short audio clip and translate it into natural, concise Persian subtitles. " +
-                    "Return JSON with keys \"english\" and \"persian\". If there is only music, noise, or silence, return empty strings for both."
+        val base64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val prompt =
+            "Transcribe any English speech in this short audio clip and translate it into natural, concise Persian subtitles. " +
+                "Return JSON with keys \"english\" and \"persian\". If there is only music, noise, or silence, return empty strings for both."
 
-            val parts = JSONArray()
-                .put(
-                    JSONObject().put(
-                        "inline_data",
-                        JSONObject()
-                            .put("mime_type", "audio/wav")
-                            .put("data", base64Audio)
-                    )
-                )
-                .put(JSONObject().put("text", prompt))
-
-            val payload = JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-                put(
-                    "generationConfig",
+        val parts = JSONArray()
+            .put(
+                JSONObject().put(
+                    "inline_data",
                     JSONObject()
-                        .put("responseMimeType", "application/json")
-                        .put("temperature", 0.2)
+                        .put("mime_type", "audio/wav")
+                        .put("data", base64Audio)
                 )
-            }
+            )
+            .put(JSONObject().put("text", prompt))
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
-            val request = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errMsg = runCatching {
-                        JSONObject(body).optJSONObject("error")?.optString("message")
-                    }.getOrNull()
-                    if (response.code == 400 || response.code == 401 || response.code == 403) {
-                        throw GeminiAuthException(
-                            "خطای کلید Gemini (کد ${response.code}): ${errMsg ?: "کلید API یا دسترسی منطقه را بررسی کنید"}"
-                        )
-                    }
-                    throw IllegalStateException("خطای موقت سرویس Gemini (کد ${response.code}): ${errMsg ?: "نامشخص"}")
-                }
-                val root = JSONObject(body)
-                root.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
-                    .orEmpty()
-            }
-        }
+        return GeminiRestClient.generateText(
+            httpClient = httpClient,
+            apiKey = apiKey,
+            parts = parts,
+            responseMimeType = "application/json",
+            temperature = 0.2,
+            maxOutputTokens = 2048
+        )
     }
 
     private fun extractJsonObject(raw: String): String {
@@ -441,8 +445,6 @@ class GeminiAudioSpeechProcessor(
         val end = cleaned.lastIndexOf('}')
         return if (start >= 0 && end > start) cleaned.substring(start, end + 1) else ""
     }
-
-    private class GeminiAuthException(message: String) : IllegalStateException(message)
 
     override suspend fun flush() {
         if (!fatalStopped.get() && voicedFramesCount >= 2 && pcmBuffer.size() >= 8000 && !inFlight.get()) {

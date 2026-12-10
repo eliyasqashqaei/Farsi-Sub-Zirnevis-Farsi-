@@ -10,9 +10,12 @@ import com.example.model.TranslationMode
 import com.example.speech.EnglishNormalizer
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -23,11 +26,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -65,14 +65,25 @@ class SmartPersianTranslator(
         return runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
     }
 
-    private val geminiModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-2.5-flash",
+    private fun createFirebaseModel(modelName: String, level: ThinkingLevel): GenerativeModel {
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 temperature = 0.15f
-                maxOutputTokens = 180
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             }
         )
+    }
+
+    private val primaryGeminiModel by lazy {
+        createFirebaseModel(FirebaseAiLogicHelper.PRIMARY_MODEL, ThinkingLevel.LOW)
+    }
+
+    private val fallbackGeminiModel by lazy {
+        createFirebaseModel(FirebaseAiLogicHelper.FALLBACK_MODEL, ThinkingLevel.MINIMAL)
     }
 
     private fun getOrCreateMlKit(): Translator {
@@ -336,10 +347,21 @@ class SmartPersianTranslator(
         val rawTranslated = if (trimmedKey.isNotEmpty()) {
             callGeminiRestText(prompt, trimmedKey)
         } else if (hasFirebaseApp()) {
-            val response = withTimeout(12_000L) {
-                geminiModel.generateContent(content { text(prompt) })
-            }
-            response.text?.trim().orEmpty()
+            FirebaseAiLogicHelper.runWithFallback(
+                primary = primaryGeminiModel,
+                fallback = fallbackGeminiModel,
+                primaryTimeoutMs = 15_000L,
+                fallbackTimeoutMs = 20_000L
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(content { text(prompt) }).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
+                }
+                buffer.toString()
+            }.trim()
         } else {
             throw IllegalStateException(
                 "برای حالت Gemini کلید API شخصی را در بخش «مدل‌ها» وارد کنید، یا گزینه «آنلاین سریع و رایگان» را انتخاب نمایید."
@@ -359,49 +381,15 @@ class SmartPersianTranslator(
     }
 
     private suspend fun callGeminiRestText(prompt: String, apiKey: String): String {
-        return withContext(Dispatchers.IO) {
-            val payload = JSONObject().apply {
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(JSONObject().put("text", prompt))
-                        )
-                    )
-                )
-                put(
-                    "generationConfig",
-                    JSONObject()
-                        .put("temperature", 0.15)
-                        .put("maxOutputTokens", 180)
-                )
-            }
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
-            val request = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errMsg = runCatching {
-                        JSONObject(body).optJSONObject("error")?.optString("message")
-                    }.getOrNull()
-                    throw IllegalStateException(
-                        "خطای کلید یا سرویس Gemini (کد ${response.code}): ${errMsg ?: "لطفاً کلید API را بررسی کنید"}"
-                    )
-                }
-                val root = JSONObject(body)
-                root.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
-                    .orEmpty()
-            }
-        }
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        return GeminiRestClient.generateText(
+            httpClient = httpClient,
+            apiKey = apiKey,
+            parts = parts,
+            responseMimeType = null,
+            temperature = 0.15,
+            maxOutputTokens = 2048
+        ).trim()
     }
 
     fun isNetworkAvailable(): Boolean {

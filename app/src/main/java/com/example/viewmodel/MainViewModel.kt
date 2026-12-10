@@ -196,6 +196,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun applyKeylessOnlinePreset() {
+        viewModelScope.launch {
+            val cfg = speechConfig.value
+            val hasVosk = modelManager.getBestAvailableVoskModelDir(cfg.selectedVoskModelId) != null
+            val hasMoonshine = modelManager.getBestAvailableMoonshineModelDir(cfg.selectedMoonshineModelId) != null
+            val chosenSpeech = when {
+                hasVosk -> SpeechEngineType.VOSK_OFFLINE
+                hasMoonshine -> SpeechEngineType.MOONSHINE_ONNX
+                else -> SpeechEngineType.VOSK_OFFLINE
+            }
+            settingsRepo.updateSpeechConfig {
+                it.copy(
+                    engineType = chosenSpeech,
+                    sentenceModeEnabled = true,
+                    partialResultsEnabled = false
+                )
+            }
+            settingsRepo.setTranslationMode(TranslationMode.ONLINE_FREE_WEB)
+        }
+    }
+
+    fun applyFastOfflinePreset() {
+        viewModelScope.launch {
+            settingsRepo.updateSpeechConfig {
+                it.copy(
+                    engineType = SpeechEngineType.VOSK_OFFLINE,
+                    sentenceModeEnabled = true,
+                    partialResultsEnabled = false
+                )
+            }
+            settingsRepo.setTranslationMode(TranslationMode.OFFLINE_MLKIT)
+        }
+    }
+
     fun setGeminiApiKey(apiKey: String) {
         viewModelScope.launch {
             settingsRepo.setGeminiApiKey(apiKey)

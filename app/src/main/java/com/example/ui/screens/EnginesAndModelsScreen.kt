@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -130,6 +131,8 @@ fun EnginesAndModelsScreen(
     onPartialResultsChanged: (Boolean) -> Unit,
     onSentenceModeChanged: (Boolean) -> Unit,
     onSelectTranslationMode: (TranslationMode) -> Unit,
+    onApplyKeylessOnlinePreset: () -> Unit,
+    onApplyFastOfflinePreset: () -> Unit,
     onGeminiApiKeyChanged: (String) -> Unit,
     onDownloadSpeechModel: (SpeechModelInfo) -> Unit,
     onCancelDownload: () -> Unit,
@@ -266,6 +269,28 @@ fun EnginesAndModelsScreen(
                         }
                     }
                 }
+            }
+
+            // One-tap low-latency & free keyless presets
+            item {
+                QuickPresetsCard(
+                    onApplyKeylessOnlinePreset = {
+                        onApplyKeylessOnlinePreset()
+                        Toast.makeText(
+                            context,
+                            "ترکیب «آنلاین رایگان بدون کلید API» فعال شد (تأخیر ۱ تا ۲ ثانیه)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onApplyFastOfflinePreset = {
+                        onApplyFastOfflinePreset()
+                        Toast.makeText(
+                            context,
+                            "ترکیب «فوق‌سریع کاملاً آفلاین (Vosk + ML Kit)» فعال شد",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
             }
 
             // Speech Engine Selection
@@ -438,7 +463,7 @@ fun EnginesAndModelsScreen(
                                 )
                             }
                             Text(
-                                text = "نکته: برای استفاده آنلاین بدون کلید، موتور گفتار را روی Vosk یا Moonshine و ترجمه را روی «آنلاین سریع و رایگان» بگذارید. موتور صوتی Gemini فقط با کلید API معتبر کار می‌کند.",
+                                text = "نکته: اگر کلید شخصی دارید، برنامه خودکار جدیدترین مدل فعال Gemini را پیدا می‌کند. برای استفاده کاملاً رایگان و بدون نیاز به کلید با تأخیر ۱ تا ۲ ثانیه، دکمه «آنلاین رایگان بدون کلید» در بالای صفحه (گفتار محلی + ترجمه آنلاین رایگان) را بزنید.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )
@@ -1313,5 +1338,70 @@ private fun ToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(checkedThumbColor = TealPrimary)
         )
+    }
+}
+
+@Composable
+private fun QuickPresetsCard(
+    onApplyKeylessOnlinePreset: () -> Unit,
+    onApplyFastOfflinePreset: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCardElevated),
+        border = BorderStroke(1.dp, TealPrimary.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = TealLight)
+                Text(
+                    text = "انتخاب سریع (کمترین تأخیر و بدون نیاز به کلید)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TealLight
+                )
+            }
+            Text(
+                text = "اگر حالت NLLB-200 حدود ۱۰ تا ۱۵ ثانیه تأخیر دارد یا دنبال زیرنویس آنلاین رایگان بدون کلید API هستید، با یک لمس یکی از دو ترکیب زیر را فعال کنید:",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+            Button(
+                onClick = onApplyKeylessOnlinePreset,
+                colors = ButtonDefaults.buttonColors(containerColor = TealPrimary, contentColor = MidnightBg),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("preset_keyless_online_button")
+            ) {
+                Text(
+                    text = "آنلاین رایگان بدون کلید API (تأخیر ۱ تا ۲ ثانیه • گفتار محلی + ترجمه آنلاین)",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            OutlinedButton(
+                onClick = onApplyFastOfflinePreset,
+                border = BorderStroke(1.dp, EmeraldSuccess),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("preset_fast_offline_button")
+            ) {
+                Text(
+                    text = "فوق‌سریع کاملاً آفلاین (Vosk + ML Kit • تأخیر حدود ۱ ثانیه)",
+                    color = EmeraldSuccess,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
     }
 }

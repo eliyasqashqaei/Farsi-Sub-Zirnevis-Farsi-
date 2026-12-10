@@ -100,9 +100,9 @@ object EnglishNormalizer {
 }
 
 class SentenceSegmenter(
-    private val minWordsToEmitOnClause: Int = 5,
-    private val maxWordsPerSentence: Int = 13,
-    private val silenceFlushMs: Long = 750L
+    private val minWordsToEmitOnClause: Int = 4,
+    private val maxWordsPerSentence: Int = 9,
+    private val silenceFlushMs: Long = 450L
 ) {
     private val bufferedWords = mutableListOf<String>()
     private var lastSpeechTimestampMs: Long = 0L
