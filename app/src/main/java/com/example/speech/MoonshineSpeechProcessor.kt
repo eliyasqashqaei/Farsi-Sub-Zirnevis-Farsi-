@@ -10,12 +10,12 @@ import com.example.audio.AudioFrame
 import com.example.model.SpeechConfig
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +23,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlin.math.min
 
 private const val TAG = "MoonshineProcessor"
 
@@ -137,35 +136,14 @@ internal class MoonshineTokensDecoder private constructor(
     }
 }
 
-class MoonshineSpeechProcessor(
-    modelDir: File,
-    private val scope: CoroutineScope,
-    private val config: SpeechConfig,
-    private val deduplicator: TextDeduplicator,
-    private val onEmission: suspend (SpeechEmission) -> Unit
-) : StreamingSpeechProcessor {
+/**
+ * Reusable synchronous ONNX inference runner for sherpa-onnx Moonshine models.
+ * Shared between live streaming and batch video subtitling.
+ */
+internal class MoonshineOnnxRunner(modelDir: File) {
 
     companion object {
         private const val SAMPLE_RATE = 16_000
-        private const val PRE_ROLL_MAX_SAMPLES = 2_400 // 150ms
-        private const val MIN_SPEECH_SAMPLES = 6_400 // 0.40s
-        private const val MAX_CHUNK_SAMPLES = 44_000 // 2.75s
-        private const val SILENCE_FLUSH_MS = 420L
-
-        internal fun findFile(dir: File, vararg names: String): File? {
-            return names.map { File(dir, it) }.firstOrNull { it.isFile && it.length() > 1024L }
-        }
-
-        fun isValidModelDir(dir: File): Boolean {
-            if (!dir.exists() || !dir.isDirectory) return false
-            val tokens = findFile(dir, "tokens.txt")
-            val preprocess = findFile(dir, "preprocess.onnx")
-            val encode = findFile(dir, "encode.onnx", "encode.int8.onnx")
-            val uncached = findFile(dir, "uncached_decode.onnx", "uncached_decode.int8.onnx")
-            val cached = findFile(dir, "cached_decode.onnx", "cached_decode.int8.onnx")
-            return tokens != null && preprocess != null && encode != null &&
-                uncached != null && cached != null
-        }
     }
 
     private var env: OrtEnvironment? = null
@@ -174,30 +152,18 @@ class MoonshineSpeechProcessor(
     private var uncachedDecodeSession: OrtSession? = null
     private var cachedDecodeSession: OrtSession? = null
     private var tokensDecoder: MoonshineTokensDecoder? = null
-
-    private val inferenceMutex = Mutex()
-    private val released = AtomicBoolean(false)
-    private val queuedChunkSeq = AtomicLong(0L)
-    private var activeJob: Job? = null
-
-    private var preRoll = FloatArray(PRE_ROLL_MAX_SAMPLES)
-    private var preRollCount = 0
-
-    private var activeBuffer = FloatArray(MAX_CHUNK_SAMPLES + 8192)
-    private var activeCount = 0
-    private var hasSpeechInBuffer = false
-    private var lastVoiceMs = 0L
+    private val closed = AtomicBoolean(false)
 
     init {
-        if (!isValidModelDir(modelDir)) {
+        if (!MoonshineSpeechProcessor.isValidModelDir(modelDir)) {
             throw IllegalStateException("فایل‌های مدل Moonshine ONNX کامل نیستند")
         }
 
-        val tokensFile = findFile(modelDir, "tokens.txt")!!
-        val preprocessFile = findFile(modelDir, "preprocess.onnx")!!
-        val encodeFile = findFile(modelDir, "encode.onnx", "encode.int8.onnx")!!
-        val uncachedFile = findFile(modelDir, "uncached_decode.onnx", "uncached_decode.int8.onnx")!!
-        val cachedFile = findFile(modelDir, "cached_decode.onnx", "cached_decode.int8.onnx")!!
+        val tokensFile = MoonshineSpeechProcessor.findFile(modelDir, "tokens.txt")!!
+        val preprocessFile = MoonshineSpeechProcessor.findFile(modelDir, "preprocess.onnx")!!
+        val encodeFile = MoonshineSpeechProcessor.findFile(modelDir, "encode.onnx", "encode.int8.onnx")!!
+        val uncachedFile = MoonshineSpeechProcessor.findFile(modelDir, "uncached_decode.onnx", "uncached_decode.int8.onnx")!!
+        val cachedFile = MoonshineSpeechProcessor.findFile(modelDir, "cached_decode.onnx", "cached_decode.int8.onnx")!!
 
         val decoder = MoonshineTokensDecoder.fromFile(tokensFile)
         val ortEnv = OrtEnvironment.getEnvironment()
@@ -226,311 +192,210 @@ class MoonshineSpeechProcessor(
         )
     }
 
-    override suspend fun processAudioFrame(frame: AudioFrame) {
-        if (released.get()) return
-        val sampleCount = frame.bytesRead / 2
-        if (sampleCount <= 0) return
+    fun transcribe(audioSamples: FloatArray, isCancelled: () -> Boolean = { false }): String {
+        if (closed.get() || isCancelled() || audioSamples.isEmpty()) return ""
+        val ortEnv = env ?: return ""
+        val prepSess = preprocessSession ?: return ""
+        val encSess = encodeSession ?: return ""
+        val uncachedSess = uncachedDecodeSession ?: return ""
+        val cachedSess = cachedDecodeSession ?: return ""
+        val decoder = tokensDecoder ?: return ""
 
-        val samples = FloatArray(sampleCount)
-        var i = 0
-        var s = 0
-        while (i + 1 < frame.bytesRead) {
-            val low = frame.pcmBytes[i].toInt() and 0xFF
-            val high = frame.pcmBytes[i + 1].toInt()
-            val pcm16 = ((high shl 8) or low).toShort()
-            samples[s++] = pcm16 / 32768.0f
-            i += 2
-        }
+        var audioTensor: OnnxTensor? = null
+        var encSeqLenTensor: OnnxTensor? = null
+        val kvCaches = ArrayList<OnnxTensor>()
 
-        val now = System.currentTimeMillis()
-        if (!frame.isSilent) {
-            if (!hasSpeechInBuffer) {
-                hasSpeechInBuffer = true
-                if (preRollCount > 0) {
-                    appendToActive(preRoll, preRollCount)
-                    preRollCount = 0
+        try {
+            val numSamples = audioSamples.size.toLong()
+            audioTensor = OnnxTensor.createTensor(
+                ortEnv,
+                FloatBuffer.wrap(audioSamples),
+                longArrayOf(1L, numSamples)
+            )
+            val prepInputName = prepSess.inputNames.firstOrNull() ?: "args_0"
+
+            prepSess.run(mapOf(prepInputName to audioTensor)).use { prepResult ->
+                val featuresTensor = prepResult.get(0) as? OnnxTensor ?: return ""
+                val featureShape = (featuresTensor.info as? TensorInfo)?.shape
+                val featureSeqLen = featureShape?.getOrNull(1) ?: 1L
+
+                val encInNames = encSess.inputNames.toList()
+                val encInputs = HashMap<String, OnnxTensor>(encInNames.size)
+                encInputs[encInNames[0]] = featuresTensor
+                if (encInNames.size > 1) {
+                    val seqInputName = encInNames[1]
+                    val seqTensor = createScalarOr1DIntTensor(
+                        ortEnv = ortEnv,
+                        info = encSess.inputInfo[seqInputName]?.info as? TensorInfo,
+                        value = featureSeqLen
+                    )
+                    encSeqLenTensor = seqTensor
+                    encInputs[seqInputName] = seqTensor
                 }
-            }
-            lastVoiceMs = now
-            appendToActive(samples, sampleCount)
-        } else {
-            if (!hasSpeechInBuffer) {
-                appendToPreRoll(samples, sampleCount)
-            } else {
-                appendToActive(samples, sampleCount)
-                val silenceDuration = now - lastVoiceMs
-                if (silenceDuration >= SILENCE_FLUSH_MS && activeCount >= MIN_SPEECH_SAMPLES) {
-                    dispatchActiveBuffer()
-                } else if (silenceDuration >= SILENCE_FLUSH_MS * 2 && activeCount < MIN_SPEECH_SAMPLES) {
-                    resetActiveBuffer()
-                }
-            }
-        }
 
-        if (activeCount >= MAX_CHUNK_SAMPLES && hasSpeechInBuffer) {
-            dispatchActiveBuffer()
-        }
-    }
+                encSess.run(encInputs).use { encResult ->
+                    val contextTensor = encResult.get(0) as? OnnxTensor ?: return ""
+                    val durationSec = audioSamples.size.toDouble() / SAMPLE_RATE.toDouble()
+                    val maxTokens = (durationSec * 7.0 + 5.0).toInt().coerceIn(10, 48)
 
-    private fun appendToPreRoll(samples: FloatArray, count: Int) {
-        if (count >= PRE_ROLL_MAX_SAMPLES) {
-            System.arraycopy(samples, count - PRE_ROLL_MAX_SAMPLES, preRoll, 0, PRE_ROLL_MAX_SAMPLES)
-            preRollCount = PRE_ROLL_MAX_SAMPLES
-            return
-        }
-        val overflow = (preRollCount + count) - PRE_ROLL_MAX_SAMPLES
-        if (overflow > 0) {
-            val keep = preRollCount - overflow
-            if (keep > 0) {
-                System.arraycopy(preRoll, overflow, preRoll, 0, keep)
-            }
-            preRollCount = keep.coerceAtLeast(0)
-        }
-        System.arraycopy(samples, 0, preRoll, preRollCount, count)
-        preRollCount += count
-    }
+                    val generated = ArrayList<Long>(maxTokens)
+                    var currentLen = 1L
 
-    private fun appendToActive(samples: FloatArray, count: Int) {
-        val needed = activeCount + count
-        if (needed > activeBuffer.size) {
-            activeBuffer = activeBuffer.copyOf(needed.coerceAtLeast(activeBuffer.size * 2))
-        }
-        System.arraycopy(samples, 0, activeBuffer, activeCount, count)
-        activeCount += count
-    }
-
-    private fun resetActiveBuffer() {
-        activeCount = 0
-        hasSpeechInBuffer = false
-    }
-
-    private fun dispatchActiveBuffer() {
-        if (activeCount < MIN_SPEECH_SAMPLES) {
-            resetActiveBuffer()
-            return
-        }
-        val chunk = activeBuffer.copyOf(activeCount)
-        resetActiveBuffer()
-
-        val myChunkSeq = queuedChunkSeq.incrementAndGet()
-        activeJob = scope.launch(Dispatchers.IO) {
-            runInferenceAndEmit(chunk, myChunkSeq)
-        }
-    }
-
-    private suspend fun runInferenceAndEmit(audioSamples: FloatArray, chunkSeq: Long) {
-        inferenceMutex.withLock {
-            if (released.get()) return
-            // Drop stale intermediate chunks if speech fell 2+ chunks behind CPU inference
-            if (queuedChunkSeq.get() - chunkSeq >= 2L) return
-            val ortEnv = env ?: return
-            val prepSess = preprocessSession ?: return
-            val encSess = encodeSession ?: return
-            val uncachedSess = uncachedDecodeSession ?: return
-            val cachedSess = cachedDecodeSession ?: return
-            val decoder = tokensDecoder ?: return
-
-            var audioTensor: OnnxTensor? = null
-            var encSeqLenTensor: OnnxTensor? = null
-            val kvCaches = ArrayList<OnnxTensor>()
-
-            try {
-                val numSamples = audioSamples.size.toLong()
-                audioTensor = OnnxTensor.createTensor(
-                    ortEnv,
-                    FloatBuffer.wrap(audioSamples),
-                    longArrayOf(1L, numSamples)
-                )
-                val prepInputName = prepSess.inputNames.firstOrNull() ?: "args_0"
-
-                prepSess.run(mapOf(prepInputName to audioTensor)).use { prepResult ->
-                    val featuresTensor = prepResult.get(0) as? OnnxTensor ?: return
-                    val featureShape = (featuresTensor.info as? TensorInfo)?.shape
-                    val featureSeqLen = featureShape?.getOrNull(1) ?: 1L
-
-                    val encInNames = encSess.inputNames.toList()
-                    val encInputs = HashMap<String, OnnxTensor>(encInNames.size)
-                    encInputs[encInNames[0]] = featuresTensor
-                    if (encInNames.size > 1) {
-                        val seqInputName = encInNames[1]
-                        val seqTensor = createScalarOr1DIntTensor(
-                            ortEnv = ortEnv,
-                            info = encSess.inputInfo[seqInputName]?.info as? TensorInfo,
-                            value = featureSeqLen
-                        )
-                        encSeqLenTensor = seqTensor
-                        encInputs[seqInputName] = seqTensor
-                    }
-
-                    encSess.run(encInputs).use { encResult ->
-                        val contextTensor = encResult.get(0) as? OnnxTensor ?: return
-                        val durationSec = audioSamples.size.toDouble() / SAMPLE_RATE.toDouble()
-                        val maxTokens = (durationSec * 7.0 + 5.0).toInt().coerceIn(10, 42)
-
-                        val generated = ArrayList<Long>(maxTokens)
-                        var currentLen = 1L
-
-                        // Step 0: uncached_decode
-                        var step0TokensTensor: OnnxTensor? = null
-                        var step0LenTensor: OnnxTensor? = null
-                        var firstNextToken = decoder.eosTokenId
-                        try {
-                            val uncachedInNames = uncachedSess.inputNames.toList()
-                            val uncachedInputs = HashMap<String, OnnxTensor>(uncachedInNames.size)
-                            for (name in uncachedInNames) {
-                                val tInfo = uncachedSess.inputInfo[name]?.info as? TensorInfo
-                                val rank = tInfo?.shape?.size ?: -1
-                                when {
-                                    rank == 2 && isIntType(tInfo?.type) -> {
-                                        val t = createToken2DTensor(ortEnv, tInfo, decoder.bosTokenId)
-                                        step0TokensTensor = t
-                                        uncachedInputs[name] = t
-                                    }
-                                    rank == 3 -> {
-                                        uncachedInputs[name] = contextTensor
-                                    }
-                                    rank <= 1 && isIntType(tInfo?.type) -> {
-                                        val t = createScalarOr1DIntTensor(ortEnv, tInfo, currentLen)
-                                        step0LenTensor = t
-                                        uncachedInputs[name] = t
-                                    }
+                    var step0TokensTensor: OnnxTensor? = null
+                    var step0LenTensor: OnnxTensor? = null
+                    var firstNextToken = decoder.eosTokenId
+                    try {
+                        val uncachedInNames = uncachedSess.inputNames.toList()
+                        val uncachedInputs = HashMap<String, OnnxTensor>(uncachedInNames.size)
+                        for (name in uncachedInNames) {
+                            val tInfo = uncachedSess.inputInfo[name]?.info as? TensorInfo
+                            val rank = tInfo?.shape?.size ?: -1
+                            when {
+                                rank == 2 && isIntType(tInfo?.type) -> {
+                                    val t = createToken2DTensor(ortEnv, tInfo, decoder.bosTokenId)
+                                    step0TokensTensor = t
+                                    uncachedInputs[name] = t
+                                }
+                                rank == 3 -> {
+                                    uncachedInputs[name] = contextTensor
+                                }
+                                rank <= 1 && isIntType(tInfo?.type) -> {
+                                    val t = createScalarOr1DIntTensor(ortEnv, tInfo, currentLen)
+                                    step0LenTensor = t
+                                    uncachedInputs[name] = t
                                 }
                             }
-                            // Positional fallback if graph metadata lacked explicit ranks
-                            if (uncachedInNames.size >= 2 && uncachedInputs.size < uncachedInNames.size) {
-                                if (!uncachedInputs.containsKey(uncachedInNames[0])) {
-                                    val t = step0TokensTensor ?: createToken2DTensor(
-                                        ortEnv,
-                                        uncachedSess.inputInfo[uncachedInNames[0]]?.info as? TensorInfo,
-                                        decoder.bosTokenId
-                                    ).also { step0TokensTensor = it }
-                                    uncachedInputs[uncachedInNames[0]] = t
-                                }
-                                if (!uncachedInputs.containsKey(uncachedInNames[1])) {
-                                    uncachedInputs[uncachedInNames[1]] = contextTensor
-                                }
-                                if (uncachedInNames.size >= 3 && !uncachedInputs.containsKey(uncachedInNames[2])) {
-                                    val t = step0LenTensor ?: createScalarOr1DIntTensor(
-                                        ortEnv,
-                                        uncachedSess.inputInfo[uncachedInNames[2]]?.info as? TensorInfo,
-                                        currentLen
-                                    ).also { step0LenTensor = it }
-                                    uncachedInputs[uncachedInNames[2]] = t
-                                }
+                        }
+                        if (uncachedInNames.size >= 2 && uncachedInputs.size < uncachedInNames.size) {
+                            if (!uncachedInputs.containsKey(uncachedInNames[0])) {
+                                val t = step0TokensTensor ?: createToken2DTensor(
+                                    ortEnv,
+                                    uncachedSess.inputInfo[uncachedInNames[0]]?.info as? TensorInfo,
+                                    decoder.bosTokenId
+                                ).also { step0TokensTensor = it }
+                                uncachedInputs[uncachedInNames[0]] = t
                             }
-
-                            uncachedSess.run(uncachedInputs).use { uncachedRes ->
-                                val logits = uncachedRes.get(0) as? OnnxTensor ?: return
-                                firstNextToken = pickNextTokenId(
-                                    logitsTensor = logits,
-                                    generated = generated,
-                                    eosTokenId = decoder.eosTokenId
-                                )
-                                for (k in 1 until uncachedRes.size()) {
-                                    val kv = uncachedRes.get(k) as? OnnxTensor ?: continue
-                                    kvCaches.add(cloneTensor(ortEnv, kv))
-                                }
+                            if (!uncachedInputs.containsKey(uncachedInNames[1])) {
+                                uncachedInputs[uncachedInNames[1]] = contextTensor
                             }
-                        } finally {
-                            runCatching { step0TokensTensor?.close() }
-                            runCatching { step0LenTensor?.close() }
+                            if (uncachedInNames.size >= 3 && !uncachedInputs.containsKey(uncachedInNames[2])) {
+                                val t = step0LenTensor ?: createScalarOr1DIntTensor(
+                                    ortEnv,
+                                    uncachedSess.inputInfo[uncachedInNames[2]]?.info as? TensorInfo,
+                                    currentLen
+                                ).also { step0LenTensor = it }
+                                uncachedInputs[uncachedInNames[2]] = t
+                            }
                         }
 
-                        if (firstNextToken != decoder.eosTokenId) {
-                            generated.add(firstNextToken)
-                            var lastToken = firstNextToken
-                            val cachedInNames = cachedSess.inputNames.toList()
+                        uncachedSess.run(uncachedInputs).use { uncachedRes ->
+                            val logits = uncachedRes.get(0) as? OnnxTensor ?: return ""
+                            firstNextToken = pickNextTokenId(
+                                logitsTensor = logits,
+                                generated = generated,
+                                eosTokenId = decoder.eosTokenId
+                            )
+                            for (k in 1 until uncachedRes.size()) {
+                                val kv = uncachedRes.get(k) as? OnnxTensor ?: continue
+                                kvCaches.add(cloneTensor(ortEnv, kv))
+                            }
+                        }
+                    } finally {
+                        runCatching { step0TokensTensor?.close() }
+                        runCatching { step0LenTensor?.close() }
+                    }
 
-                            // Subsequent steps: cached_decode
-                            for (step in 1 until maxTokens) {
-                                if (released.get()) break
-                                currentLen += 1L
-                                var stepTokensTensor: OnnxTensor? = null
-                                var stepLenTensor: OnnxTensor? = null
-                                try {
-                                    val cachedInputs = HashMap<String, OnnxTensor>(cachedInNames.size)
-                                    val tokName = cachedInNames[0]
-                                    stepTokensTensor = createToken2DTensor(
-                                        ortEnv,
-                                        cachedSess.inputInfo[tokName]?.info as? TensorInfo,
-                                        lastToken
+                    if (firstNextToken != decoder.eosTokenId) {
+                        generated.add(firstNextToken)
+                        var lastToken = firstNextToken
+                        val cachedInNames = cachedSess.inputNames.toList()
+
+                        for (step in 1 until maxTokens) {
+                            if (closed.get() || isCancelled()) break
+                            currentLen += 1L
+                            var stepTokensTensor: OnnxTensor? = null
+                            var stepLenTensor: OnnxTensor? = null
+                            try {
+                                val cachedInputs = HashMap<String, OnnxTensor>(cachedInNames.size)
+                                val tokName = cachedInNames[0]
+                                stepTokensTensor = createToken2DTensor(
+                                    ortEnv,
+                                    cachedSess.inputInfo[tokName]?.info as? TensorInfo,
+                                    lastToken
+                                )
+                                cachedInputs[tokName] = stepTokensTensor
+                                cachedInputs[cachedInNames[1]] = contextTensor
+                                val lenName = cachedInNames[2]
+                                stepLenTensor = createScalarOr1DIntTensor(
+                                    ortEnv,
+                                    cachedSess.inputInfo[lenName]?.info as? TensorInfo,
+                                    currentLen
+                                )
+                                cachedInputs[lenName] = stepLenTensor
+
+                                val cacheCount = min(kvCaches.size, cachedInNames.size - 3)
+                                for (k in 0 until cacheCount) {
+                                    cachedInputs[cachedInNames[k + 3]] = kvCaches[k]
+                                }
+
+                                var stepNextToken = decoder.eosTokenId
+                                val newCaches = ArrayList<OnnxTensor>(kvCaches.size)
+                                cachedSess.run(cachedInputs).use { cachedRes ->
+                                    val logits = cachedRes.get(0) as? OnnxTensor ?: return ""
+                                    stepNextToken = pickNextTokenId(
+                                        logitsTensor = logits,
+                                        generated = generated,
+                                        eosTokenId = decoder.eosTokenId
                                     )
-                                    cachedInputs[tokName] = stepTokensTensor
-                                    cachedInputs[cachedInNames[1]] = contextTensor
-                                    val lenName = cachedInNames[2]
-                                    stepLenTensor = createScalarOr1DIntTensor(
-                                        ortEnv,
-                                        cachedSess.inputInfo[lenName]?.info as? TensorInfo,
-                                        currentLen
-                                    )
-                                    cachedInputs[lenName] = stepLenTensor
-
-                                    val cacheCount = min(kvCaches.size, cachedInNames.size - 3)
-                                    for (k in 0 until cacheCount) {
-                                        cachedInputs[cachedInNames[k + 3]] = kvCaches[k]
-                                    }
-
-                                    var stepNextToken = decoder.eosTokenId
-                                    val newCaches = ArrayList<OnnxTensor>(kvCaches.size)
-                                    cachedSess.run(cachedInputs).use { cachedRes ->
-                                        val logits = cachedRes.get(0) as? OnnxTensor ?: return
-                                        stepNextToken = pickNextTokenId(
-                                            logitsTensor = logits,
-                                            generated = generated,
-                                            eosTokenId = decoder.eosTokenId
-                                        )
-                                        if (stepNextToken != decoder.eosTokenId) {
-                                            for (k in 1 until cachedRes.size()) {
-                                                val kv = cachedRes.get(k) as? OnnxTensor ?: continue
-                                                newCaches.add(cloneTensor(ortEnv, kv))
-                                            }
+                                    if (stepNextToken != decoder.eosTokenId) {
+                                        for (k in 1 until cachedRes.size()) {
+                                            val kv = cachedRes.get(k) as? OnnxTensor ?: continue
+                                            newCaches.add(cloneTensor(ortEnv, kv))
                                         }
                                     }
-
-                                    kvCaches.forEach { old -> runCatching { old.close() } }
-                                    kvCaches.clear()
-                                    kvCaches.addAll(newCaches)
-
-                                    if (stepNextToken == decoder.eosTokenId) break
-                                    generated.add(stepNextToken)
-                                    lastToken = stepNextToken
-                                } finally {
-                                    runCatching { stepTokensTensor?.close() }
-                                    runCatching { stepLenTensor?.close() }
                                 }
-                            }
-                        }
 
-                        val decoded = decoder.decode(generated).trim()
-                        if (decoded.isBlank()) return
+                                kvCaches.forEach { old -> runCatching { old.close() } }
+                                kvCaches.clear()
+                                kvCaches.addAll(newCaches)
 
-                        val clean = deduplicator.shouldEmitFinal(decoded, config.antiRepeatEnabled)
-                        if (!clean.isNullOrBlank()) {
-                            val output = if (config.sentenceModeEnabled) {
-                                EnglishNormalizer.normalizeSentence(clean).ifBlank { clean }
-                            } else {
-                                clean
+                                if (stepNextToken == decoder.eosTokenId) break
+                                generated.add(stepNextToken)
+                                lastToken = stepNextToken
+                            } finally {
+                                runCatching { stepTokensTensor?.close() }
+                                runCatching { stepLenTensor?.close() }
                             }
-                            onEmission(
-                                SpeechEmission(
-                                    englishText = output,
-                                    isPartial = false,
-                                    engineLabel = "Moonshine ONNX"
-                                )
-                            )
                         }
                     }
+
+                    return decoder.decode(generated).trim()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Moonshine inference error", e)
-            } finally {
-                kvCaches.forEach { t -> runCatching { t.close() } }
-                runCatching { encSeqLenTensor?.close() }
-                runCatching { audioTensor?.close() }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Moonshine inference error", e)
+            return ""
+        } finally {
+            kvCaches.forEach { t -> runCatching { t.close() } }
+            runCatching { encSeqLenTensor?.close() }
+            runCatching { audioTensor?.close() }
         }
+    }
+
+    fun close() {
+        closed.set(true)
+        runCatching { cachedDecodeSession?.close() }
+        runCatching { uncachedDecodeSession?.close() }
+        runCatching { encodeSession?.close() }
+        runCatching { preprocessSession?.close() }
+        cachedDecodeSession = null
+        uncachedDecodeSession = null
+        encodeSession = null
+        preprocessSession = null
+        tokensDecoder = null
+        env = null
     }
 
     private fun isIntType(type: OnnxJavaType?): Boolean {
@@ -638,6 +503,171 @@ class MoonshineSpeechProcessor(
         }
         return bestId.toLong()
     }
+}
+
+class MoonshineSpeechProcessor(
+    modelDir: File,
+    private val scope: CoroutineScope,
+    private val config: SpeechConfig,
+    private val deduplicator: TextDeduplicator,
+    private val onEmission: suspend (SpeechEmission) -> Unit
+) : StreamingSpeechProcessor {
+
+    companion object {
+        private const val SAMPLE_RATE = 16_000
+        private const val PRE_ROLL_MAX_SAMPLES = 2_400 // 150ms
+        private const val MIN_SPEECH_SAMPLES = 6_400 // 0.40s
+        private const val MAX_CHUNK_SAMPLES = 44_000 // 2.75s
+        private const val SILENCE_FLUSH_MS = 420L
+
+        internal fun findFile(dir: File, vararg names: String): File? {
+            return names.map { File(dir, it) }.firstOrNull { it.isFile && it.length() > 1024L }
+        }
+
+        fun isValidModelDir(dir: File): Boolean {
+            if (!dir.exists() || !dir.isDirectory) return false
+            val tokens = findFile(dir, "tokens.txt")
+            val preprocess = findFile(dir, "preprocess.onnx")
+            val encode = findFile(dir, "encode.onnx", "encode.int8.onnx")
+            val uncached = findFile(dir, "uncached_decode.onnx", "uncached_decode.int8.onnx")
+            val cached = findFile(dir, "cached_decode.onnx", "cached_decode.int8.onnx")
+            return tokens != null && preprocess != null && encode != null &&
+                uncached != null && cached != null
+        }
+    }
+
+    private val runner = MoonshineOnnxRunner(modelDir)
+    private val inferenceMutex = Mutex()
+    private val released = AtomicBoolean(false)
+    private val queuedChunkSeq = AtomicLong(0L)
+    private var activeJob: Job? = null
+
+    private var preRoll = FloatArray(PRE_ROLL_MAX_SAMPLES)
+    private var preRollCount = 0
+
+    private var activeBuffer = FloatArray(MAX_CHUNK_SAMPLES + 8192)
+    private var activeCount = 0
+    private var hasSpeechInBuffer = false
+    private var lastVoiceMs = 0L
+
+    override suspend fun processAudioFrame(frame: AudioFrame) {
+        if (released.get()) return
+        val sampleCount = frame.bytesRead / 2
+        if (sampleCount <= 0) return
+
+        val samples = FloatArray(sampleCount)
+        var i = 0
+        var s = 0
+        while (i + 1 < frame.bytesRead) {
+            val low = frame.pcmBytes[i].toInt() and 0xFF
+            val high = frame.pcmBytes[i + 1].toInt()
+            val pcm16 = ((high shl 8) or low).toShort()
+            samples[s++] = pcm16 / 32768.0f
+            i += 2
+        }
+
+        val now = System.currentTimeMillis()
+        if (!frame.isSilent) {
+            if (!hasSpeechInBuffer) {
+                hasSpeechInBuffer = true
+                if (preRollCount > 0) {
+                    appendToActive(preRoll, preRollCount)
+                    preRollCount = 0
+                }
+            }
+            lastVoiceMs = now
+            appendToActive(samples, sampleCount)
+        } else {
+            if (!hasSpeechInBuffer) {
+                appendToPreRoll(samples, sampleCount)
+            } else {
+                appendToActive(samples, sampleCount)
+                val silenceDuration = now - lastVoiceMs
+                if (silenceDuration >= SILENCE_FLUSH_MS && activeCount >= MIN_SPEECH_SAMPLES) {
+                    dispatchActiveBuffer()
+                } else if (silenceDuration >= SILENCE_FLUSH_MS * 2 && activeCount < MIN_SPEECH_SAMPLES) {
+                    resetActiveBuffer()
+                }
+            }
+        }
+
+        if (activeCount >= MAX_CHUNK_SAMPLES && hasSpeechInBuffer) {
+            dispatchActiveBuffer()
+        }
+    }
+
+    private fun appendToPreRoll(samples: FloatArray, count: Int) {
+        if (count >= PRE_ROLL_MAX_SAMPLES) {
+            System.arraycopy(samples, count - PRE_ROLL_MAX_SAMPLES, preRoll, 0, PRE_ROLL_MAX_SAMPLES)
+            preRollCount = PRE_ROLL_MAX_SAMPLES
+            return
+        }
+        val overflow = (preRollCount + count) - PRE_ROLL_MAX_SAMPLES
+        if (overflow > 0) {
+            val keep = preRollCount - overflow
+            if (keep > 0) {
+                System.arraycopy(preRoll, overflow, preRoll, 0, keep)
+            }
+            preRollCount = keep.coerceAtLeast(0)
+        }
+        System.arraycopy(samples, 0, preRoll, preRollCount, count)
+        preRollCount += count
+    }
+
+    private fun appendToActive(samples: FloatArray, count: Int) {
+        val needed = activeCount + count
+        if (needed > activeBuffer.size) {
+            activeBuffer = activeBuffer.copyOf(needed.coerceAtLeast(activeBuffer.size * 2))
+        }
+        System.arraycopy(samples, 0, activeBuffer, activeCount, count)
+        activeCount += count
+    }
+
+    private fun resetActiveBuffer() {
+        activeCount = 0
+        hasSpeechInBuffer = false
+    }
+
+    private fun dispatchActiveBuffer() {
+        if (activeCount < MIN_SPEECH_SAMPLES) {
+            resetActiveBuffer()
+            return
+        }
+        val chunk = activeBuffer.copyOf(activeCount)
+        resetActiveBuffer()
+
+        val myChunkSeq = queuedChunkSeq.incrementAndGet()
+        activeJob = scope.launch(Dispatchers.IO) {
+            runInferenceAndEmit(chunk, myChunkSeq)
+        }
+    }
+
+    private suspend fun runInferenceAndEmit(audioSamples: FloatArray, chunkSeq: Long) {
+        inferenceMutex.withLock {
+            if (released.get()) return
+            // Drop stale intermediate chunks if speech fell 2+ chunks behind CPU inference
+            if (queuedChunkSeq.get() - chunkSeq >= 2L) return
+
+            val decoded = runner.transcribe(audioSamples) { released.get() }
+            if (decoded.isBlank()) return
+
+            val clean = deduplicator.shouldEmitFinal(decoded, config.antiRepeatEnabled)
+            if (!clean.isNullOrBlank()) {
+                val output = if (config.sentenceModeEnabled) {
+                    EnglishNormalizer.normalizeSentence(clean).ifBlank { clean }
+                } else {
+                    clean
+                }
+                onEmission(
+                    SpeechEmission(
+                        englishText = output,
+                        isPartial = false,
+                        engineLabel = "Moonshine ONNX"
+                    )
+                )
+            }
+        }
+    }
 
     override suspend fun flush() {
         if (!released.get() && hasSpeechInBuffer && activeCount >= MIN_SPEECH_SAMPLES) {
@@ -654,15 +684,6 @@ class MoonshineSpeechProcessor(
         activeJob = null
         resetActiveBuffer()
         preRollCount = 0
-        runCatching { cachedDecodeSession?.close() }
-        runCatching { uncachedDecodeSession?.close() }
-        runCatching { encodeSession?.close() }
-        runCatching { preprocessSession?.close() }
-        cachedDecodeSession = null
-        uncachedDecodeSession = null
-        encodeSession = null
-        preprocessSession = null
-        tokensDecoder = null
-        env = null
+        runner.close()
     }
 }

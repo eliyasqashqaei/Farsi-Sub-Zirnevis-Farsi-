@@ -275,4 +275,105 @@ class ExampleUnitTest {
         assertNull(segmenter.onAudioTick(isSilent = true, nowMs = 1300L))
         assertEquals("Hello there.", segmenter.onAudioTick(isSilent = true, nowMs = 1480L))
     }
+
+    @Test
+    fun freeTranslationMirrors_rotatesOn429CooldownAndParsesAllProviders() {
+        com.example.translation.FreeTranslationMirrors.clearCooldowns()
+        val now = 1_000_000L
+        val initialOrder = com.example.translation.FreeTranslationMirrors.orderedMirrors(now)
+        assertEquals(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.GOOGLE_GTX,
+            initialOrder.first()
+        )
+
+        com.example.translation.FreeTranslationMirrors.markRateLimited(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.GOOGLE_GTX.id,
+            now
+        )
+        val rotated = com.example.translation.FreeTranslationMirrors.orderedMirrors(now + 1000L)
+        assertEquals(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.GOOGLE_CLIENTS5,
+            rotated.first()
+        )
+        assertEquals(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.GOOGLE_GTX,
+            rotated.last()
+        )
+
+        val gtxParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.GOOGLE_GTX,
+            """[[["سلام ","Hello ",null,null,1],["دنیا","world",null,null,1]],null,"en"]"""
+        )
+        assertEquals("سلام دنیا", gtxParsed)
+
+        val lingvaParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.LINGVA_ML,
+            """{"translation":"صبح بخیر"}"""
+        )
+        assertEquals("صبح بخیر", lingvaParsed)
+
+        val myMemoryParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.MYMEMORY,
+            """{"responseData":{"translatedText":"شب بخیر"},"responseStatus":200}"""
+        )
+        assertEquals("شب بخیر", myMemoryParsed)
+        com.example.translation.FreeTranslationMirrors.clearCooldowns()
+    }
+
+    @Test
+    fun serviceStateBus_formatsCornerModeBadgesAccurately() {
+        assertEquals(
+            "آنلاین • Gemini (با کلید)",
+            ServiceStateBus.formatModeBadge(
+                speechEngine = com.example.model.SpeechEngineType.GEMINI_AUDIO_ONLINE,
+                translationMode = TranslationMode.ONLINE_GEMINI,
+                hasGeminiKey = true
+            )
+        )
+        assertEquals(
+            "آنلاین • Gemini (بی‌کلید)",
+            ServiceStateBus.formatModeBadge(
+                speechEngine = com.example.model.SpeechEngineType.GEMINI_AUDIO_ONLINE,
+                translationMode = TranslationMode.ONLINE_GEMINI,
+                hasGeminiKey = false
+            )
+        )
+        assertEquals(
+            "آفلاین • Vosk+MLKit",
+            ServiceStateBus.formatModeBadge(
+                speechEngine = com.example.model.SpeechEngineType.VOSK_OFFLINE,
+                translationMode = TranslationMode.OFFLINE_MLKIT,
+                hasGeminiKey = false
+            )
+        )
+    }
+
+    @Test
+    fun videoAudioSubtitleProcessor_groupsWordsAndFormatsPersianOnlySrt() {
+        val words = listOf(
+            com.example.video.WordTiming("hello", 400L, 800L),
+            com.example.video.WordTiming("everyone", 850L, 1300L),
+            com.example.video.WordTiming("welcome", 2200L, 2600L),
+            com.example.video.WordTiming("back", 2650L, 3050L)
+        )
+        val rawCues = com.example.video.VideoAudioSubtitleProcessor.groupVoskWordsToCues(words)
+        assertEquals(2, rawCues.size)
+        assertEquals(400L, rawCues[0].startMs)
+        assertEquals(2200L, rawCues[1].startMs)
+
+        val finalized = com.example.video.VideoAudioSubtitleProcessor.finalizeCueTimings(
+            cues = listOf(
+                com.example.video.VideoSubtitleCue(1, 400L, 2500L, "سلام به همه"),
+                com.example.video.VideoSubtitleCue(2, 2200L, 3600L, "خوش برگشتید")
+            ),
+            videoDurationMs = 5000L
+        )
+        assertEquals(2, finalized.size)
+        assertTrue(finalized[0].endMs < finalized[1].startMs)
+
+        val srt = com.example.video.VideoAudioSubtitleProcessor.buildPersianSrt(finalized)
+        assertTrue(srt.contains("00:00:00,400 --> "))
+        assertTrue(srt.contains("سلام به همه"))
+        assertFalse(srt.contains("hello"))
+    }
 }

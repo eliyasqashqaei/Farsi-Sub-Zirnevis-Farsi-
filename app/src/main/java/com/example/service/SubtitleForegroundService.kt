@@ -45,6 +45,7 @@ import com.example.speech.StreamingSpeechProcessor
 import com.example.speech.TextDeduplicator
 import com.example.speech.VoskSpeechProcessor
 import com.example.translation.SmartPersianTranslator
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -66,6 +67,7 @@ class SubtitleForegroundService : Service() {
         const val ACTION_START_MICROPHONE = "com.example.farsisub.ACTION_START_MICROPHONE"
         const val ACTION_STOP = "com.example.farsisub.ACTION_STOP"
         const val ACTION_TOGGLE_OVERLAY = "com.example.farsisub.ACTION_TOGGLE_OVERLAY"
+        const val ACTION_TOGGLE_CAPTURE = "com.example.farsisub.ACTION_TOGGLE_CAPTURE"
         const val ACTION_SHOW_OVERLAY = "com.example.farsisub.ACTION_SHOW_OVERLAY"
         const val ACTION_HIDE_OVERLAY = "com.example.farsisub.ACTION_HIDE_OVERLAY"
 
@@ -109,6 +111,13 @@ class SubtitleForegroundService : Service() {
         fun toggleOverlay(context: Context) {
             val intent = Intent(context, SubtitleForegroundService::class.java).apply {
                 action = ACTION_TOGGLE_OVERLAY
+            }
+            context.startService(intent)
+        }
+
+        fun toggleCapture(context: Context) {
+            val intent = Intent(context, SubtitleForegroundService::class.java).apply {
+                action = ACTION_TOGGLE_CAPTURE
             }
             context.startService(intent)
         }
@@ -162,6 +171,7 @@ class SubtitleForegroundService : Service() {
     private val utteranceSeq = AtomicLong(0L)
     private val finalUtteranceSeq = AtomicLong(0L)
     private val lastRenderedSeq = AtomicLong(0L)
+    private val isCapturePaused = AtomicBoolean(false)
     private var lastPartialTranslateTimeMs = 0L
     private var currentMode: CaptureMode? = null
     private var currentAppearance = SubtitleAppearance()
@@ -203,9 +213,12 @@ class SubtitleForegroundService : Service() {
         translator = SmartPersianTranslator(applicationContext, app.modelManager)
         overlayController = FloatingOverlayController(
             context = applicationContext,
-            onHideRequested = { hideOverlayOnly() },
             onStopServiceRequested = { stopPipelineAndService("سرویس توسط کاربر متوقف شد") },
             onOpenSettingsRequested = { openOverlaySettingsScreen() },
+            onToggleCaptureRequested = { handleToggleCapture() },
+            onCollapsedChanged = { collapsed ->
+                ServiceStateBus.update { it.copy(isOverlayCollapsed = collapsed) }
+            },
             onGeometryChanged = { x, y, w, h ->
                 serviceScope.launch {
                     app.settingsRepository.saveOverlayGeometry(x, y, w, h)
@@ -223,11 +236,14 @@ class SubtitleForegroundService : Service() {
             launch {
                 app.settingsRepository.translationConfigFlow.collect { config ->
                     currentTranslationConfig = config
+                    sessionTranslationOverride = null
+                    syncModeBadgeToUi()
                 }
             }
             launch {
                 app.settingsRepository.speechConfigFlow.collect { config ->
                     currentSpeechConfig = config
+                    syncModeBadgeToUi()
                 }
             }
         }
@@ -264,6 +280,9 @@ class SubtitleForegroundService : Service() {
             ACTION_TOGGLE_OVERLAY -> {
                 if (isOverlayCurrentlyVisible) hideOverlayOnly() else showOverlayIfPermitted()
             }
+            ACTION_TOGGLE_CAPTURE -> {
+                handleToggleCapture()
+            }
             ACTION_SHOW_OVERLAY -> showOverlayIfPermitted()
             ACTION_HIDE_OVERLAY -> hideOverlayOnly()
             ACTION_STOP -> stopPipelineAndService("سرویس متوقف شد")
@@ -283,11 +302,72 @@ class SubtitleForegroundService : Service() {
         return sessionTranslationOverride ?: currentTranslationConfig.mode
     }
 
-    private fun currentPrivacyLabel(): String {
-        val speechOnline = currentSpeechConfig.engineType == SpeechEngineType.GEMINI_AUDIO_ONLINE &&
-            sessionSpeechNotice == null
-        val transOnline = effectiveTranslationMode().sendsDataOnline
-        return if (speechOnline || transOnline) "آنلاین" else "آفلاین"
+    private fun currentModeBadgeLabel(): String {
+        val effectiveSpeech = currentMode?.let { resolveEffectiveSpeechEngine(it, currentSpeechConfig) }
+            ?: currentSpeechConfig.engineType
+        return ServiceStateBus.formatModeBadge(
+            speechEngine = effectiveSpeech,
+            translationMode = effectiveTranslationMode(),
+            hasGeminiKey = currentTranslationConfig.geminiApiKey.isNotBlank(),
+            speechFallbackActive = sessionSpeechNotice != null
+        )
+    }
+
+    private fun isInternalAudioMode(): Boolean = currentMode == CaptureMode.INTERNAL_AUDIO
+
+    private fun syncModeBadgeToUi() {
+        val badge = currentModeBadgeLabel()
+        ServiceStateBus.update { it.copy(activeModeBadge = badge) }
+        if (isOverlayCurrentlyVisible) {
+            val snap = ServiceStateBus.state.value
+            overlayController.updateContent(
+                status = snap.status,
+                english = snap.currentEnglish,
+                persian = snap.currentPersian,
+                warning = snap.silenceWarning ?: sessionSpeechNotice,
+                modeBadge = badge,
+                isCapturePaused = isCapturePaused.get(),
+                isInternalAudioMode = isInternalAudioMode()
+            )
+        }
+    }
+
+    private fun handleToggleCapture() {
+        val mode = currentMode ?: return
+        val newPaused = !isCapturePaused.get()
+        isCapturePaused.set(newPaused)
+
+        if (mode == CaptureMode.MICROPHONE && androidSpeechEngine != null) {
+            if (newPaused) {
+                androidSpeechEngine?.stop()
+            } else {
+                androidSpeechEngine?.start()
+            }
+        }
+
+        val detail = when {
+            newPaused && mode == CaptureMode.INTERNAL_AUDIO -> "ضبط صدای صفحه موقتاً متوقف است"
+            newPaused -> "ضبط میکروفون موقتاً متوقف است"
+            mode == CaptureMode.INTERNAL_AUDIO -> "در حال دریافت صدای داخلی برنامه‌ها..."
+            else -> "در حال دریافت صدا از میکروفون..."
+        }
+        ServiceStateBus.update {
+            it.copy(
+                isCapturePaused = newPaused,
+                statusDetail = detail
+            )
+        }
+        val snap = ServiceStateBus.state.value
+        overlayController.updateContent(
+            status = if (newPaused) PipelineStatus.READY else snap.status,
+            english = snap.currentEnglish,
+            persian = snap.currentPersian,
+            warning = snap.silenceWarning,
+            modeBadge = currentModeBadgeLabel(),
+            isCapturePaused = newPaused,
+            isInternalAudioMode = isInternalAudioMode()
+        )
+        refreshNotification()
     }
 
     private fun startInternalMode(resultCode: Int, data: Intent?) {
@@ -314,6 +394,7 @@ class SubtitleForegroundService : Service() {
 
         stopActivePipelineOnly()
         currentMode = CaptureMode.INTERNAL_AUDIO
+        isCapturePaused.set(false)
 
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
@@ -344,6 +425,7 @@ class SubtitleForegroundService : Service() {
     private fun startMicrophoneMode() {
         stopActivePipelineOnly()
         currentMode = CaptureMode.MICROPHONE
+        isCapturePaused.set(false)
 
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -359,6 +441,7 @@ class SubtitleForegroundService : Service() {
         utteranceSeq.set(0L)
         finalUtteranceSeq.set(0L)
         lastRenderedSeq.set(0L)
+        isCapturePaused.set(false)
         sessionTranslationOverride = null
         sessionSpeechNotice = null
 
@@ -370,7 +453,13 @@ class SubtitleForegroundService : Service() {
             currentAppearance = app.settingsRepository.appearanceFlow.first()
             currentTranslationConfig = app.settingsRepository.translationConfigFlow.first()
 
-            val privacyBadge = currentPrivacyLabel()
+            val modeBadge = currentModeBadgeLabel()
+            ServiceStateBus.update {
+                it.copy(
+                    activeModeBadge = modeBadge,
+                    isCapturePaused = false
+                )
+            }
             ServiceStateBus.setRunning(
                 running = true,
                 mode = mode,
@@ -382,10 +471,12 @@ class SubtitleForegroundService : Service() {
                 }
             )
             overlayController.updateContent(
-                PipelineStatus.CAPTURING_AUDIO,
-                "",
-                "در حال آماده‌سازی موتورها...",
-                privacyBadge = privacyBadge
+                status = PipelineStatus.CAPTURING_AUDIO,
+                english = "",
+                persian = "در حال آماده‌سازی موتورها...",
+                modeBadge = modeBadge,
+                isCapturePaused = false,
+                isInternalAudioMode = isInternalAudioMode()
             )
 
             if (currentTranslationConfig.mode == TranslationMode.OFFLINE_MLKIT ||
@@ -447,18 +538,22 @@ class SubtitleForegroundService : Service() {
                         }
                         val notice = "خطای Gemini؛ ادامه خودکار با $nextLabel + ترجمه جایگزین"
                         sessionSpeechNotice = notice
+                        val updatedBadge = currentModeBadgeLabel()
                         ServiceStateBus.update {
                             it.copy(
                                 status = PipelineStatus.CAPTURING_AUDIO,
                                 silenceWarning = notice,
-                                statusDetail = errMsg
+                                statusDetail = errMsg,
+                                activeModeBadge = updatedBadge
                             )
                         }
                         overlayController.updateContent(
-                            PipelineStatus.CAPTURING_AUDIO,
-                            "",
-                            notice,
-                            privacyBadge = currentPrivacyLabel()
+                            status = PipelineStatus.CAPTURING_AUDIO,
+                            english = "",
+                            persian = notice,
+                            modeBadge = updatedBadge,
+                            isCapturePaused = isCapturePaused.get(),
+                            isInternalAudioMode = isInternalAudioMode()
                         )
                     } else {
                         pauseCaptureShowingOverlayError(errMsg, PipelineStatus.NETWORK_ERROR)
@@ -615,16 +710,25 @@ class SubtitleForegroundService : Service() {
             ServiceStateBus.update {
                 it.copy(status = PipelineStatus.CAPTURING_AUDIO, statusDetail = "در حال دریافت و پردازش صدا...")
             }
-            overlayController.updateContent(PipelineStatus.CAPTURING_AUDIO, "", "در حال گوش دادن...", privacyBadge = privacyBadge)
+            overlayController.updateContent(
+                status = PipelineStatus.CAPTURING_AUDIO,
+                english = "",
+                persian = "در حال گوش دادن...",
+                modeBadge = currentModeBadgeLabel(),
+                isCapturePaused = isCapturePaused.get(),
+                isInternalAudioMode = isInternalAudioMode()
+            )
 
             try {
                 captureSource.captureLoop(
                     silenceThresholdRms = silenceThreshold,
+                    isPausedProvider = { isCapturePaused.get() },
                     onFrame = { frame ->
                         ServiceStateBus.update { it.copy(audioLevelRms = frame.rmsNormalized) }
                         processor.processAudioFrame(frame)
                     },
                     onProlongedSilence = { silent, allZeros ->
+                        if (isCapturePaused.get()) return@captureLoop
                         val warning = if (silent) {
                             if (mode == CaptureMode.INTERNAL_AUDIO) {
                                 if (allZeros) {
@@ -638,6 +742,7 @@ class SubtitleForegroundService : Service() {
                         } else null
                         ServiceStateBus.update { it.copy(silenceWarning = warning) }
                         val stateSnap = ServiceStateBus.state.value
+                        val badge = currentModeBadgeLabel()
                         if (silent) {
                             val shortHint = if (mode == CaptureMode.INTERNAL_AUDIO) {
                                 if (allZeros) {
@@ -650,26 +755,32 @@ class SubtitleForegroundService : Service() {
                             }
                             if (stateSnap.currentPersian.isNotBlank() && lastRenderedSeq.get() > 0L) {
                                 overlayController.updateContent(
-                                    PipelineStatus.SHOWING_SUBTITLE,
-                                    stateSnap.currentEnglish,
-                                    stateSnap.currentPersian,
+                                    status = PipelineStatus.SHOWING_SUBTITLE,
+                                    english = stateSnap.currentEnglish,
+                                    persian = stateSnap.currentPersian,
                                     warning = shortHint,
-                                    privacyBadge = privacyBadge
+                                    modeBadge = badge,
+                                    isCapturePaused = false,
+                                    isInternalAudioMode = isInternalAudioMode()
                                 )
                             } else {
                                 overlayController.updateContent(
-                                    PipelineStatus.CAPTURING_AUDIO,
-                                    "",
-                                    shortHint,
-                                    privacyBadge = privacyBadge
+                                    status = PipelineStatus.CAPTURING_AUDIO,
+                                    english = "",
+                                    persian = shortHint,
+                                    modeBadge = badge,
+                                    isCapturePaused = false,
+                                    isInternalAudioMode = isInternalAudioMode()
                                 )
                             }
                         } else if (lastRenderedSeq.get() == 0L) {
                             overlayController.updateContent(
-                                PipelineStatus.CAPTURING_AUDIO,
-                                "",
-                                "در حال گوش دادن...",
-                                privacyBadge = privacyBadge
+                                status = PipelineStatus.CAPTURING_AUDIO,
+                                english = "",
+                                persian = "در حال گوش دادن...",
+                                modeBadge = badge,
+                                isCapturePaused = false,
+                                isInternalAudioMode = isInternalAudioMode()
                             )
                         }
                     }
@@ -680,7 +791,14 @@ class SubtitleForegroundService : Service() {
                 Log.e(TAG, "Audio capture loop failed", e)
                 val msg = e.localizedMessage ?: "خطا در دریافت صدا"
                 ServiceStateBus.setRunning(false, mode, PipelineStatus.PERMISSION_ERROR, msg)
-                overlayController.updateContent(PipelineStatus.PERMISSION_ERROR, "", msg, privacyBadge = privacyBadge)
+                overlayController.updateContent(
+                    status = PipelineStatus.PERMISSION_ERROR,
+                    english = "",
+                    persian = msg,
+                    modeBadge = currentModeBadgeLabel(),
+                    isCapturePaused = isCapturePaused.get(),
+                    isInternalAudioMode = isInternalAudioMode()
+                )
             }
         }
     }
@@ -711,7 +829,14 @@ class SubtitleForegroundService : Service() {
                 ServiceStateBus.update { it.copy(audioLevelRms = rms) }
             },
             onFatalError = { err ->
-                overlayController.updateContent(PipelineStatus.MODEL_ERROR, "", err, privacyBadge = currentPrivacyLabel())
+                overlayController.updateContent(
+                    status = PipelineStatus.MODEL_ERROR,
+                    english = "",
+                    persian = err,
+                    modeBadge = currentModeBadgeLabel(),
+                    isCapturePaused = isCapturePaused.get(),
+                    isInternalAudioMode = isInternalAudioMode()
+                )
                 stopPipelineAndService(err, PipelineStatus.MODEL_ERROR)
             }
         )
@@ -720,17 +845,25 @@ class SubtitleForegroundService : Service() {
         ServiceStateBus.update {
             it.copy(status = PipelineStatus.CAPTURING_AUDIO, statusDetail = "در حال شنیدن با موتور گفتار سیستم...")
         }
-        overlayController.updateContent(PipelineStatus.CAPTURING_AUDIO, "", "در حال گوش دادن از میکروفون...", privacyBadge = currentPrivacyLabel())
+        overlayController.updateContent(
+            status = PipelineStatus.CAPTURING_AUDIO,
+            english = "",
+            persian = "در حال گوش دادن از میکروفون...",
+            modeBadge = currentModeBadgeLabel(),
+            isCapturePaused = isCapturePaused.get(),
+            isInternalAudioMode = isInternalAudioMode()
+        )
     }
 
     private suspend fun handleSpeechEmission(emission: SpeechEmission) {
+        if (isCapturePaused.get()) return
         if (emission.isPartial && !currentSpeechConfig.partialResultsEnabled) {
             return
         }
         val mySeq = utteranceSeq.incrementAndGet()
         val myFinalSeq = if (!emission.isPartial) finalUtteranceSeq.incrementAndGet() else 0L
         val now = System.currentTimeMillis()
-        val privacyBadge = currentPrivacyLabel()
+        val modeBadge = currentModeBadgeLabel()
         val activeTranslationMode = effectiveTranslationMode()
 
         // Avoid running heavy NLLB-200 ONNX on partial phrases; show live English preview immediately
@@ -742,10 +875,12 @@ class SubtitleForegroundService : Service() {
                     it.copy(status = PipelineStatus.RECOGNIZING_SPEECH, currentEnglish = emission.englishText)
                 }
                 overlayController.updateContent(
-                    PipelineStatus.RECOGNIZING_SPEECH,
-                    emission.englishText,
-                    ServiceStateBus.state.value.currentPersian,
-                    privacyBadge = privacyBadge
+                    status = PipelineStatus.RECOGNIZING_SPEECH,
+                    english = emission.englishText,
+                    persian = ServiceStateBus.state.value.currentPersian,
+                    modeBadge = modeBadge,
+                    isCapturePaused = isCapturePaused.get(),
+                    isInternalAudioMode = isInternalAudioMode()
                 )
                 return
             }
@@ -764,10 +899,12 @@ class SubtitleForegroundService : Service() {
                         latencyMs = 0L
                     )
                     overlayController.updateContent(
-                        PipelineStatus.SHOWING_SUBTITLE,
-                        emission.englishText,
-                        emission.persianOverride,
-                        privacyBadge = "آنلاین"
+                        status = PipelineStatus.SHOWING_SUBTITLE,
+                        english = emission.englishText,
+                        persian = emission.persianOverride,
+                        modeBadge = modeBadge,
+                        isCapturePaused = isCapturePaused.get(),
+                        isInternalAudioMode = isInternalAudioMode()
                     )
                 }
             }
@@ -779,11 +916,13 @@ class SubtitleForegroundService : Service() {
             it.copy(status = PipelineStatus.TRANSLATING, currentEnglish = emission.englishText)
         }
         overlayController.updateContent(
-            PipelineStatus.TRANSLATING,
-            emission.englishText,
-            ServiceStateBus.state.value.currentPersian,
+            status = PipelineStatus.TRANSLATING,
+            english = emission.englishText,
+            persian = ServiceStateBus.state.value.currentPersian,
             warning = sessionSpeechNotice,
-            privacyBadge = privacyBadge
+            modeBadge = modeBadge,
+            isCapturePaused = isCapturePaused.get(),
+            isInternalAudioMode = isInternalAudioMode()
         )
 
         translationMutex.withLock {
@@ -812,11 +951,13 @@ class SubtitleForegroundService : Service() {
                         latencyMs = latency
                     )
                     overlayController.updateContent(
-                        PipelineStatus.SHOWING_SUBTITLE,
-                        emission.englishText,
-                        result.persianText,
+                        status = PipelineStatus.SHOWING_SUBTITLE,
+                        english = emission.englishText,
+                        persian = result.persianText,
                         warning = result.networkWarning ?: sessionSpeechNotice,
-                        privacyBadge = if (result.isOffline) "آفلاین" else "آنلاین"
+                        modeBadge = currentModeBadgeLabel(),
+                        isCapturePaused = isCapturePaused.get(),
+                        isInternalAudioMode = isInternalAudioMode()
                     )
                     if (result.networkWarning != null) {
                         ServiceStateBus.update { it.copy(statusDetail = result.networkWarning) }
@@ -830,7 +971,14 @@ class SubtitleForegroundService : Service() {
                 ServiceStateBus.update {
                     it.copy(status = status, statusDetail = msg, errorMessage = msg)
                 }
-                overlayController.updateContent(status, emission.englishText, msg, privacyBadge = privacyBadge)
+                overlayController.updateContent(
+                    status = status,
+                    english = emission.englishText,
+                    persian = msg,
+                    modeBadge = currentModeBadgeLabel(),
+                    isCapturePaused = isCapturePaused.get(),
+                    isInternalAudioMode = isInternalAudioMode()
+                )
             }
         }
     }
@@ -848,14 +996,14 @@ class SubtitleForegroundService : Service() {
         }
         overlayController.show(currentAppearance)
         isOverlayCurrentlyVisible = true
-        ServiceStateBus.update { it.copy(isOverlayVisible = true) }
+        ServiceStateBus.update { it.copy(isOverlayVisible = true, isOverlayCollapsed = false) }
         refreshNotification()
     }
 
     private fun hideOverlayOnly() {
         overlayController.hide()
         isOverlayCurrentlyVisible = false
-        ServiceStateBus.update { it.copy(isOverlayVisible = false) }
+        ServiceStateBus.update { it.copy(isOverlayVisible = false, isOverlayCollapsed = false) }
         refreshNotification()
     }
 
@@ -890,7 +1038,9 @@ class SubtitleForegroundService : Service() {
             status = status,
             english = "",
             persian = reason,
-            privacyBadge = "خطا"
+            modeBadge = "خطا",
+            isCapturePaused = false,
+            isInternalAudioMode = isInternalAudioMode()
         )
         ServiceStateBus.setRunning(
             running = false,
@@ -902,10 +1052,11 @@ class SubtitleForegroundService : Service() {
     }
 
     private fun stopPipelineAndService(reason: String, status: PipelineStatus = PipelineStatus.READY) {
+        isCapturePaused.set(false)
         stopActivePipelineOnly()
         overlayController.hide()
         isOverlayCurrentlyVisible = false
-        ServiceStateBus.update { it.copy(isOverlayVisible = false) }
+        ServiceStateBus.update { it.copy(isOverlayVisible = false, isOverlayCollapsed = false) }
         ServiceStateBus.setRunning(
             running = false,
             mode = null,
@@ -918,7 +1069,8 @@ class SubtitleForegroundService : Service() {
 
     private fun refreshNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val label = currentMode?.titleFa ?: "زیرنویس زنده"
+        val baseLabel = currentMode?.titleFa ?: "زیرنویس زنده"
+        val label = if (isCapturePaused.get()) "$baseLabel (متوقف)" else baseLabel
         nm.notify(NOTIF_ID, buildNotification(label))
     }
 
@@ -945,6 +1097,15 @@ class SubtitleForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val toggleCaptureIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, SubtitleForegroundService::class.java).apply {
+                action = ACTION_TOGGLE_CAPTURE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val toggleOverlayIntent = PendingIntent.getService(
             this,
             1,
@@ -963,7 +1124,8 @@ class SubtitleForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val toggleTitle = if (isOverlayCurrentlyVisible) "مخفی کردن پنجره" else "نمایش پنجره"
+        val toggleCaptureTitle = if (isCapturePaused.get()) "ادامه ضبط" else "توقف موقت ضبط"
+        val toggleTitle = if (isOverlayCurrentlyVisible) "مخفی" else "نمایش"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
@@ -971,8 +1133,9 @@ class SubtitleForegroundService : Service() {
             .setContentText(subtitle)
             .setContentIntent(openAppIntent)
             .setOngoing(true)
+            .addAction(0, toggleCaptureTitle, toggleCaptureIntent)
             .addAction(0, toggleTitle, toggleOverlayIntent)
-            .addAction(0, "توقف", stopIntent)
+            .addAction(0, "بستن کامل", stopIntent)
             .build()
     }
 

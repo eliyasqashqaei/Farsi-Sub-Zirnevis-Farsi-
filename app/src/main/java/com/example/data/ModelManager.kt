@@ -29,9 +29,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -363,7 +368,7 @@ class ModelManager(private val context: Context) {
 
             _downloadState.value = ModelDownloadState(
                 modelId = modelInfo.id,
-                progressPercent = 15,
+                progressPercent = 2,
                 statusText = "در حال خواندن فایل زیپ از گوشی...",
                 isDownloading = true
             )
@@ -371,17 +376,28 @@ class ModelManager(private val context: Context) {
                 if (stagingDir.exists()) stagingDir.deleteRecursively()
                 stagingDir.mkdirs()
 
-                SafDocumentHelper.copyUriToFile(context, zipUri, tempZip)
+                SafDocumentHelper.copyUriToFile(context, zipUri, tempZip) { copied, total ->
+                    val pct = if (total > 0L) (2 + ((copied * 48L) / total).toInt()).coerceIn(2, 50) else 25
+                    val mbDone = copied / (1024L * 1024L)
+                    _downloadState.value = _downloadState.value.copy(
+                        progressPercent = pct,
+                        statusText = "در حال کپی فایل زیپ ($mbDone مگابایت)..."
+                    )
+                }
                 _downloadState.value = _downloadState.value.copy(
-                    progressPercent = 55,
+                    progressPercent = 52,
                     statusText = "در حال استخراج فایل‌های مدل Vosk..."
                 )
                 val extractDir = File(stagingDir, "extracted").apply { mkdirs() }
-                unzipSafely(tempZip, extractDir)
+                unzipSafely(tempZip, extractDir, progressStart = 52, progressSpan = 40)
 
                 val root = locateVoskRoot(extractDir)
                     ?: throw IllegalStateException("ساختار مدل Vosk در فایل زیپ یافت نشد (am/final.mdl و conf و graph لازم است).")
 
+                _downloadState.value = _downloadState.value.copy(
+                    progressPercent = 94,
+                    statusText = "در حال انتقال و تأیید نهایی فایل‌ها..."
+                )
                 if (targetDir.exists()) targetDir.deleteRecursively()
                 targetDir.mkdirs()
                 root.copyRecursively(targetDir, overwrite = true)
@@ -897,7 +913,8 @@ class ModelManager(private val context: Context) {
                 partFile = partZip,
                 label = "فایل مدل",
                 progressStart = 0,
-                progressSpan = 80
+                progressSpan = 80,
+                fallbackTotalBytes = modelInfo.sizeMb * 1024L * 1024L
             )
 
             _downloadState.value = _downloadState.value.copy(
@@ -907,14 +924,18 @@ class ModelManager(private val context: Context) {
             val sha256Prefix = computeSha256(partZip).take(12)
 
             _downloadState.value = _downloadState.value.copy(
-                progressPercent = 86,
+                progressPercent = 85,
                 statusText = "در حال استخراج فایل‌های مدل ($sha256Prefix)..."
             )
-            unzipSafely(partZip, stagingDir)
+            unzipSafely(partZip, stagingDir, progressStart = 85, progressSpan = 12)
 
             val extractedModelRoot = locateVoskRoot(stagingDir)
                 ?: throw IllegalStateException("ساختار فایل فشرده مدل معتبر نیست (فایل am/final.mdl یافت نشد)")
 
+            _downloadState.value = _downloadState.value.copy(
+                progressPercent = 98,
+                statusText = "در حال نصب و تأیید نهایی مدل..."
+            )
             if (targetDir.exists()) targetDir.deleteRecursively()
             targetDir.mkdirs()
             extractedModelRoot.copyRecursively(targetDir, overwrite = true)
@@ -969,12 +990,13 @@ class ModelManager(private val context: Context) {
         approxSizeMb: Int,
         targetDir: File
     ): Result<Unit> {
+        val totalApproxBytes = approxSizeMb * 1024L * 1024L
         val filesToFetch = listOf(
-            HfFileSpec("tokens.txt", "tokens.txt", "فرهنگ لغات", 0, 5, required = true),
-            HfFileSpec("preprocess.onnx", "preprocess.onnx", "پیش‌پردازش صدا", 5, 10, required = true),
-            HfFileSpec("encode.int8.onnx", "encode.onnx", "شبکه Encoder", 15, 22, required = true),
-            HfFileSpec("uncached_decode.int8.onnx", "uncached_decode.onnx", "دیکدر اولیه", 37, 30, required = true),
-            HfFileSpec("cached_decode.int8.onnx", "cached_decode.onnx", "دیکدر کش‌شده", 67, 31, required = true)
+            HfFileSpec("tokens.txt", "tokens.txt", "فرهنگ لغات", 0, 5, (totalApproxBytes * 0.02).toLong().coerceAtLeast(256_000L), required = true),
+            HfFileSpec("preprocess.onnx", "preprocess.onnx", "پیش‌پردازش صدا", 5, 10, (totalApproxBytes * 0.08).toLong().coerceAtLeast(512_000L), required = true),
+            HfFileSpec("encode.int8.onnx", "encode.onnx", "شبکه Encoder", 15, 22, (totalApproxBytes * 0.24).toLong(), required = true),
+            HfFileSpec("uncached_decode.int8.onnx", "uncached_decode.onnx", "دیکدر اولیه", 37, 30, (totalApproxBytes * 0.32).toLong(), required = true),
+            HfFileSpec("cached_decode.int8.onnx", "cached_decode.onnx", "دیکدر کش‌شده", 67, 31, (totalApproxBytes * 0.34).toLong(), required = true)
         )
         return downloadHfFiles(
             modelId = modelId,
@@ -997,13 +1019,14 @@ class ModelManager(private val context: Context) {
         val (encoderPath, decoderPath) = withContext(Dispatchers.IO) {
             resolveOnnxPathsFromHfTree(repoId)
         }
+        val totalApproxBytes = approxSizeMb * 1024L * 1024L
         val filesToFetch = buildList {
-            add(HfFileSpec("tokenizer.json", "tokenizer.json", "فرهنگ لغات", 0, 12, required = true))
+            add(HfFileSpec("tokenizer.json", "tokenizer.json", "فرهنگ لغات", 0, 12, 17L * 1024L * 1024L, required = true))
             if (includeConfigJson) {
-                add(HfFileSpec("config.json", "config.json", "تنظیمات مدل", 12, 2, required = false))
+                add(HfFileSpec("config.json", "config.json", "تنظیمات مدل", 12, 2, 64_000L, required = false))
             }
-            add(HfFileSpec(encoderPath, "encoder.onnx", "شبکه Encoder", 14, 38, required = true))
-            add(HfFileSpec(decoderPath, "decoder.onnx", "شبکه Decoder", 52, 46, required = true))
+            add(HfFileSpec(encoderPath, "encoder.onnx", "شبکه Encoder", 14, 38, (totalApproxBytes * 0.36).toLong(), required = true))
+            add(HfFileSpec(decoderPath, "decoder.onnx", "شبکه Decoder", 52, 46, (totalApproxBytes * 0.62).toLong(), required = true))
         }
         return downloadHfFiles(
             modelId = modelId,
@@ -1058,6 +1081,10 @@ class ModelManager(private val context: Context) {
 
                 if (readyMarker.exists() && cachedFile.isFile && cachedFile.length() > 100L) {
                     cachedFile.copyTo(destFile, overwrite = true)
+                    _downloadState.value = _downloadState.value.copy(
+                        progressPercent = (spec.progressStart + spec.progressSpan).coerceIn(1, 98),
+                        statusText = "${spec.labelFa} از قبل آماده بود؛ ادامه..."
+                    )
                     continue
                 } else {
                     readyMarker.delete()
@@ -1070,7 +1097,8 @@ class ModelManager(private val context: Context) {
                         partFile = cachedFile,
                         label = spec.labelFa,
                         progressStart = spec.progressStart,
-                        progressSpan = spec.progressSpan
+                        progressSpan = spec.progressSpan,
+                        fallbackTotalBytes = spec.approxBytes
                     )
                 }
 
@@ -1088,6 +1116,10 @@ class ModelManager(private val context: Context) {
                 throw IllegalStateException("ساختار فایل‌های ONNX دانلودشده کامل نیست")
             }
 
+            _downloadState.value = _downloadState.value.copy(
+                progressPercent = 98,
+                statusText = "در حال نصب و تأیید نهایی مدل..."
+            )
             if (targetDir.exists()) targetDir.deleteRecursively()
             targetDir.mkdirs()
             stagingDir.copyRecursively(targetDir, overwrite = true)
@@ -1142,6 +1174,7 @@ class ModelManager(private val context: Context) {
         val labelFa: String,
         val progressStart: Int,
         val progressSpan: Int,
+        val approxBytes: Long,
         val required: Boolean
     )
 
@@ -1213,7 +1246,8 @@ class ModelManager(private val context: Context) {
         partFile: File,
         label: String,
         progressStart: Int,
-        progressSpan: Int
+        progressSpan: Int,
+        fallbackTotalBytes: Long = -1L
     ) {
         partFile.parentFile?.mkdirs()
         val existingBytes = if (partFile.exists()) partFile.length() else 0L
@@ -1245,8 +1279,15 @@ class ModelManager(private val context: Context) {
             val body = response.body ?: throw IllegalStateException("پاسخ سرور برای $label خالی است")
             val contentLength = body.contentLength()
             val baseOffset = if (isResumed) existingBytes else 0L
-            val totalBytes = if (contentLength > 0L) baseOffset + contentLength else -1L
+            val knownTotalBytes = if (contentLength > 0L) baseOffset + contentLength else -1L
+            val effectiveTotalBytes = when {
+                knownTotalBytes > 0L -> knownTotalBytes
+                fallbackTotalBytes > 0L -> fallbackTotalBytes.coerceAtLeast(baseOffset + 64L * 1024L)
+                else -> -1L
+            }
             var downloadedBytes = baseOffset
+            var lastUiUpdateMs = 0L
+            var lastReportedPct = -1
 
             body.byteStream().use { input ->
                 FileOutputStream(partFile, isResumed).use { output ->
@@ -1260,25 +1301,37 @@ class ModelManager(private val context: Context) {
                         output.write(buffer, 0, read)
                         downloadedBytes += read
 
-                        val percent = if (totalBytes > 0L) {
-                            progressStart + ((downloadedBytes * progressSpan.toLong()) / totalBytes).toInt()
-                                .coerceIn(0, progressSpan)
+                        val percent = if (effectiveTotalBytes > 0L) {
+                            val ratio = (downloadedBytes.toDouble() / effectiveTotalBytes.toDouble()).coerceIn(0.0, 0.99)
+                            (progressStart + (ratio * progressSpan).toInt()).coerceIn(progressStart, progressStart + progressSpan)
                         } else {
-                            progressStart + (progressSpan / 2)
+                            progressStart + ((downloadedBytes / (1024L * 1024L)).toInt().coerceIn(0, progressSpan))
+                        }.coerceIn(0, 99)
+
+                        val now = System.currentTimeMillis()
+                        if (percent != lastReportedPct || now - lastUiUpdateMs >= 160L) {
+                            lastUiUpdateMs = now
+                            lastReportedPct = percent
+                            val mbDone = downloadedBytes / (1024L * 1024L)
+                            val totalText = if (knownTotalBytes > 0L) {
+                                val mbTotal = (knownTotalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                                "$mbDone از $mbTotal مگابایت"
+                            } else {
+                                "$mbDone مگابایت"
+                            }
+                            _downloadState.value = _downloadState.value.copy(
+                                progressPercent = percent,
+                                statusText = "در حال دریافت $label ($totalText)..."
+                            )
                         }
-                        val mbDone = downloadedBytes / (1024L * 1024L)
-                        _downloadState.value = _downloadState.value.copy(
-                            progressPercent = percent.coerceIn(0, 99),
-                            statusText = "در حال دریافت $label ($mbDone مگابایت)..."
-                        )
                     }
                 }
             }
 
             // Strictly verify no mid-stream TCP truncation occurred
-            if (totalBytes > 0L && downloadedBytes < totalBytes) {
+            if (knownTotalBytes > 0L && downloadedBytes < knownTotalBytes) {
                 val mbDone = downloadedBytes / (1024L * 1024L)
-                val mbTotal = totalBytes / (1024L * 1024L)
+                val mbTotal = knownTotalBytes / (1024L * 1024L)
                 throw IOException("ارتباط اینترنت وسط دانلود $label قطع شد ($mbDone از $mbTotal مگابایت).")
             }
         }
@@ -1296,29 +1349,58 @@ class ModelManager(private val context: Context) {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun unzipSafely(zipFile: File, destinationDir: File) {
+    private fun unzipSafely(
+        zipFile: File,
+        destinationDir: File,
+        progressStart: Int = -1,
+        progressSpan: Int = 0
+    ) {
         val canonicalDest = destinationDir.canonicalPath
-        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-            val buffer = ByteArray(16 * 1024)
-            var entry = zis.nextEntry
-            while (entry != null) {
-                val outFile = File(destinationDir, entry.name)
-                if (!outFile.canonicalPath.startsWith(canonicalDest + File.separator)) {
-                    throw SecurityException("مسیر ناامن در فایل فشرده: ${entry.name}")
-                }
-                if (entry.isDirectory) {
-                    outFile.mkdirs()
-                } else {
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { fos ->
-                        var count: Int
-                        while (zis.read(buffer).also { count = it } != -1) {
-                            fos.write(buffer, 0, count)
+        val totalZipBytes = zipFile.length().coerceAtLeast(1L)
+        var lastReportMs = 0L
+        var compressedSoFar = 0L
+
+        FileInputStream(zipFile).use { fis ->
+            ZipInputStream(BufferedInputStream(fis)).use { zis ->
+                val buffer = ByteArray(32 * 1024)
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val outFile = File(destinationDir, entry.name)
+                    if (!outFile.canonicalPath.startsWith(canonicalDest + File.separator)) {
+                        throw SecurityException("مسیر ناامن در فایل فشرده: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            var count: Int
+                            while (zis.read(buffer).also { count = it } != -1) {
+                                fos.write(buffer, 0, count)
+                            }
+                        }
+                        val comp = entry.compressedSize
+                        if (comp > 0L) {
+                            compressedSoFar += comp
+                        } else {
+                            compressedSoFar = runCatching { fis.channel.position() }.getOrDefault(compressedSoFar)
+                        }
+                        if (progressStart >= 0 && progressSpan > 0) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 180L) {
+                                lastReportMs = now
+                                val ratio = (compressedSoFar.toDouble() / totalZipBytes.toDouble()).coerceIn(0.0, 1.0)
+                                val pct = (progressStart + (ratio * progressSpan).toInt()).coerceIn(progressStart, 98)
+                                _downloadState.value = _downloadState.value.copy(
+                                    progressPercent = pct,
+                                    statusText = "در حال استخراج فایل‌های مدل ($pct%)..."
+                                )
+                            }
                         }
                     }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
             }
         }
     }
@@ -1358,14 +1440,15 @@ class ModelManager(private val context: Context) {
         }
     }
 
-    suspend fun downloadMlKitPersianModel(): Result<Unit> {
+    suspend fun downloadMlKitPersianModel(): Result<Unit> = coroutineScope {
         if (_downloadState.value.isDownloading) {
-            return Result.failure(IllegalStateException("دانلود دیگری در حال انجام است"))
+            return@coroutineScope Result.failure(IllegalStateException("دانلود دیگری در حال انجام است"))
         }
+        downloadCancelled.set(false)
         _downloadState.value = ModelDownloadState(
             modelId = MLKIT_FA_ID,
-            progressPercent = 25,
-            statusText = "در حال دریافت مدل‌های آفلاین انگلیسی و فارسی ML Kit (~۳۰ مگابایت)...",
+            progressPercent = 4,
+            statusText = "در حال اتصال و آماده‌سازی مدل‌های ML Kit...",
             isDownloading = true
         )
         val tempTranslator = Translation.getClient(
@@ -1374,9 +1457,34 @@ class ModelManager(private val context: Context) {
                 .setTargetLanguage(TranslateLanguage.PERSIAN)
                 .build()
         )
-        return try {
+        var progressTickerJob: Job? = null
+        try {
+            progressTickerJob = launch(Dispatchers.Default) {
+                var simulated = 6
+                while (isActive && simulated < 94) {
+                    val delayMs = when {
+                        simulated < 40 -> 260L
+                        simulated < 75 -> 420L
+                        else -> 700L
+                    }
+                    delay(delayMs)
+                    if (downloadCancelled.get()) break
+                    simulated = (simulated + 2).coerceAtMost(94)
+                    val stageLabel = when {
+                        simulated < 28 -> "در حال دریافت واژه‌نامه انگلیسی ML Kit..."
+                        simulated < 72 -> "در حال دریافت مدل آفلاین فارسی ML Kit (~۳۰ مگابایت)..."
+                        else -> "در حال نصب و بهینه‌سازی مدل روی گوشی..."
+                    }
+                    _downloadState.value = _downloadState.value.copy(
+                        progressPercent = simulated,
+                        statusText = stageLabel
+                    )
+                }
+            }
+
             val conditions = DownloadConditions.Builder().build()
             tempTranslator.downloadModelIfNeeded(conditions).awaitTask()
+            progressTickerJob.cancel()
             _isMlKitPersianReady.value = true
             _downloadState.value = ModelDownloadState(
                 modelId = null,
@@ -1385,6 +1493,8 @@ class ModelManager(private val context: Context) {
                 isDownloading = false
             )
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val msg = "خطا در دانلود مدل ترجمه فارسی: ${e.localizedMessage ?: "اتصال اینترنت را بررسی کنید"}"
             _downloadState.value = ModelDownloadState(
@@ -1395,6 +1505,7 @@ class ModelManager(private val context: Context) {
             )
             Result.failure(e)
         } finally {
+            progressTickerJob?.cancel()
             runCatching { tempTranslator.close() }
         }
     }

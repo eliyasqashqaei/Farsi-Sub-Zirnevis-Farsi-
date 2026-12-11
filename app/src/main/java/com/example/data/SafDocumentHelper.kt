@@ -32,6 +32,21 @@ object SafDocumentHelper {
         return uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "file"
     }
 
+    fun querySize(context: Context, uri: Uri): Long {
+        val resolver = context.contentResolver
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) {
+                        return cursor.getLong(idx)
+                    }
+                }
+            }
+        }
+        return -1L
+    }
+
     fun listTreeFiles(context: Context, treeUri: Uri, maxDepth: Int = 3): List<SafPickedEntry> {
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val out = ArrayList<SafPickedEntry>()
@@ -76,15 +91,32 @@ object SafDocumentHelper {
         }
     }
 
-    fun copyUriToFile(context: Context, uri: Uri, destFile: File) {
+    fun copyUriToFile(
+        context: Context,
+        uri: Uri,
+        destFile: File,
+        onProgress: ((bytesCopied: Long, totalBytes: Long) -> Unit)? = null
+    ) {
         destFile.parentFile?.mkdirs()
+        val total = querySize(context, uri)
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(destFile).use { output ->
-                val buf = ByteArray(32 * 1024)
+                val buf = ByteArray(64 * 1024)
+                var totalRead = 0L
+                var lastReportMs = 0L
                 var read: Int
                 while (input.read(buf).also { read = it } != -1) {
                     output.write(buf, 0, read)
+                    totalRead += read
+                    if (onProgress != null) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastReportMs >= 180L) {
+                            lastReportMs = now
+                            onProgress(totalRead, total)
+                        }
+                    }
                 }
+                onProgress?.invoke(totalRead, total)
             }
         } ?: throw IllegalStateException("دسترسی به خواندن فایل انتخاب‌شده ممکن نشد")
     }

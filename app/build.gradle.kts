@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.farsisub.qmxkvr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.5"
+    versionCode = 7
+    versionName = "0.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -142,6 +142,9 @@ dependencies {
   implementation(libs.vosk.android)
   implementation("net.java.dev.jna:jna:5.13.0@aar")
   implementation(libs.onnxruntime.android)
+  implementation(libs.androidx.media3.transformer)
+  implementation(libs.androidx.media3.effect)
+  implementation(libs.androidx.media3.common)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

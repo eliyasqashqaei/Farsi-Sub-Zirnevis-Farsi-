@@ -79,11 +79,11 @@ class SmartPersianTranslator(
     }
 
     private val primaryGeminiModel by lazy {
-        createFirebaseModel(FirebaseAiLogicHelper.PRIMARY_MODEL, ThinkingLevel.LOW)
+        createFirebaseModel(FirebaseAiLogicHelper.FALLBACK_MODEL, ThinkingLevel.MINIMAL)
     }
 
     private val fallbackGeminiModel by lazy {
-        createFirebaseModel(FirebaseAiLogicHelper.FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+        createFirebaseModel(FirebaseAiLogicHelper.PRIMARY_MODEL, ThinkingLevel.LOW)
     }
 
     private fun getOrCreateMlKit(): Translator {
@@ -294,38 +294,35 @@ class SmartPersianTranslator(
         if (!isNetworkAvailable()) {
             throw IllegalStateException("اتصال اینترنت برقرار نیست")
         }
-        val translated = withContext(Dispatchers.IO) {
-            val encoded = URLEncoder.encode(english, "UTF-8")
-            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=fa&dt=t&q=$encoded"
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Android)")
-                .get()
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful || body.isBlank()) {
-                    throw IllegalStateException("خطای سرور ترجمه رایگان (کد ${response.code})")
-                }
-                val outer = JSONArray(body)
-                val sentences = outer.getJSONArray(0)
-                val sb = StringBuilder()
-                for (i in 0 until sentences.length()) {
-                    val part = sentences.optJSONArray(i)?.optString(0).orEmpty()
-                    sb.append(part)
-                }
-                sb.toString()
+
+        val outcome = withContext(Dispatchers.IO) {
+            FreeTranslationMirrors.translateWithRotation(httpClient, english)
+        }
+
+        if (outcome.text != null) {
+            val cleaned = PersianPostProcessor.clean(outcome.text, isQuestion)
+            if (cleaned.isNotEmpty()) {
+                synchronized(cache) { cache[cacheKey] = cleaned }
+                return TranslationResult(
+                    persianText = cleaned,
+                    usedEngineLabel = outcome.sourceLabel,
+                    isOffline = false
+                )
             }
         }
-        val cleaned = PersianPostProcessor.clean(translated, isQuestion)
-        if (cleaned.isEmpty()) {
-            throw IllegalStateException("پاسخی از سرویس ترجمه رایگان دریافت نشد")
+
+        // Silent offline resilience when free cloud mirrors hit 429 rate-limit temporarily
+        if (modelManager.isNllbModelReady() || mlKitPrepared || modelManager.checkMlKitPersianModel()) {
+            val offline = translateBestOffline(english, isQuestion)
+            if (offline.persianText.isNotBlank()) {
+                return offline.copy(
+                    networkWarning = "محدودیت موقت سرور رایگان (${outcome.lastErrorCode ?: 429})؛ ادامه خودکار با ${offline.usedEngineLabel}"
+                )
+            }
         }
-        synchronized(cache) { cache[cacheKey] = cleaned }
-        return TranslationResult(
-            persianText = cleaned,
-            usedEngineLabel = "آنلاین رایگان",
-            isOffline = false
+
+        throw IllegalStateException(
+            outcome.errorMessage ?: "خطای سرور ترجمه رایگان (کد ${outcome.lastErrorCode ?: 429})"
         )
     }
 

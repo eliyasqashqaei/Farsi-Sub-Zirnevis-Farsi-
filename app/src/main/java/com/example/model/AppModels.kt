@@ -122,9 +122,11 @@ data class SubtitleEntry(
 
 data class ServiceRuntimeState(
     val isRunning: Boolean = false,
+    val isCapturePaused: Boolean = false,
     val activeMode: CaptureMode? = null,
     val status: PipelineStatus = PipelineStatus.READY,
     val statusDetail: String = "سرویس آماده شروع است",
+    val activeModeBadge: String = "آفلاین",
     val isOverlayVisible: Boolean = false,
     val isOverlayCollapsed: Boolean = false,
     val currentEnglish: String = "",

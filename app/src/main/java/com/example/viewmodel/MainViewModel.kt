@@ -27,13 +27,20 @@ import com.example.model.TranslationMode
 import com.example.service.ServiceStateBus
 import com.example.service.SubtitleForegroundService
 import com.example.translation.SmartPersianTranslator
+import com.example.video.VideoAudioSubtitleProcessor
+import com.example.video.VideoHardsubExporter
+import com.example.video.VideoSubModeChoice
+import com.example.video.VideoSubStage
+import com.example.video.VideoSubUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface TranslationTestUiState {
@@ -49,6 +56,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = app.settingsRepository
     private val modelManager = app.modelManager
     private val translator = SmartPersianTranslator(application.applicationContext, modelManager)
+    private val videoAudioProcessor = VideoAudioSubtitleProcessor(
+        application.applicationContext,
+        modelManager,
+        translator
+    )
+    private val videoHardsubExporter = VideoHardsubExporter(application.applicationContext)
+    private var videoSubJob: Job? = null
 
     val captureMode: StateFlow<CaptureMode> = settingsRepo.captureModeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CaptureMode.INTERNAL_AUDIO)
@@ -78,6 +92,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _testTranslationState = MutableStateFlow<TranslationTestUiState>(TranslationTestUiState.Idle)
     val testTranslationState: StateFlow<TranslationTestUiState> = _testTranslationState.asStateFlow()
+
+    private val _videoSubState = MutableStateFlow(VideoSubUiState())
+    val videoSubState: StateFlow<VideoSubUiState> = _videoSubState.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -230,6 +247,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun applyGeminiOnlinePreset() {
+        viewModelScope.launch {
+            settingsRepo.updateSpeechConfig {
+                it.copy(
+                    engineType = SpeechEngineType.GEMINI_AUDIO_ONLINE,
+                    sentenceModeEnabled = true,
+                    partialResultsEnabled = false
+                )
+            }
+            settingsRepo.setTranslationMode(TranslationMode.ONLINE_GEMINI)
+        }
+    }
+
     fun setGeminiApiKey(apiKey: String) {
         viewModelScope.launch {
             settingsRepo.setGeminiApiKey(apiKey)
@@ -378,6 +408,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SubtitleForegroundService.toggleOverlay(getApplication())
     }
 
+    fun toggleOverlayCapture() {
+        SubtitleForegroundService.toggleCapture(getApplication())
+    }
+
     fun clearSubtitleHistory() {
         ServiceStateBus.clearHistory()
     }
@@ -408,7 +442,170 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ==================== VIDEO HARDSUBBER (زیرنویس ساز) ====================
+
+    fun selectVideoForSubtitle(uri: Uri) {
+        viewModelScope.launch {
+            _videoSubState.update {
+                it.copy(
+                    stage = VideoSubStage.IDLE,
+                    progressPercent = 0,
+                    statusDetail = "در حال بررسی مشخصات ویدیو...",
+                    cues = emptyList(),
+                    outputVideoUriString = null,
+                    outputDisplayPath = null,
+                    exportedSrtUriString = null,
+                    exportedSrtPath = null,
+                    errorMessage = null
+                )
+            }
+            try {
+                val meta = videoAudioProcessor.inspectVideo(uri)
+                _videoSubState.update {
+                    it.copy(
+                        selectedVideo = meta,
+                        stage = if (meta.hasAudioTrack) VideoSubStage.IDLE else VideoSubStage.ERROR,
+                        statusDetail = if (meta.hasAudioTrack) {
+                            "ویدیو آماده زیرنویس‌سازی فارسی است."
+                        } else {
+                            "این فایل ترک صوتی ندارد."
+                        },
+                        errorMessage = if (meta.hasAudioTrack) null else "این فایل ویدیویی صدای قابل پردازش ندارد."
+                    )
+                }
+            } catch (e: Exception) {
+                _videoSubState.update {
+                    it.copy(
+                        stage = VideoSubStage.ERROR,
+                        errorMessage = "خطا در باز کردن فایل ویدیو: ${e.localizedMessage ?: "نامشخص"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun setVideoSubModeChoice(choice: VideoSubModeChoice) {
+        _videoSubState.update { it.copy(modeChoice = choice) }
+    }
+
+    fun startVideoHardsubbing() {
+        val meta = _videoSubState.value.selectedVideo ?: return
+        videoSubJob?.cancel()
+        videoSubJob = viewModelScope.launch {
+            _videoSubState.update {
+                it.copy(
+                    stage = VideoSubStage.EXTRACTING_SPEECH,
+                    progressPercent = 1,
+                    statusDetail = "آماده‌سازی استخراج صدا از ویدیو...",
+                    cues = emptyList(),
+                    outputVideoUriString = null,
+                    outputDisplayPath = null,
+                    exportedSrtUriString = null,
+                    exportedSrtPath = null,
+                    errorMessage = null
+                )
+            }
+            try {
+                val cues = videoAudioProcessor.generatePersianCues(
+                    meta = meta,
+                    modeChoice = _videoSubState.value.modeChoice,
+                    speechConfig = speechConfig.value,
+                    translationConfig = translationConfig.value,
+                    onProgress = { stage, pct, msg ->
+                        _videoSubState.update {
+                            it.copy(
+                                stage = stage,
+                                progressPercent = pct,
+                                statusDetail = msg
+                            )
+                        }
+                    }
+                )
+
+                _videoSubState.update {
+                    it.copy(
+                        cues = cues,
+                        stage = VideoSubStage.RENDERING_VIDEO,
+                        progressPercent = 0,
+                        statusDetail = "چسباندن ${cues.size} زیرنویس فارسی روی ویدیو (رندر سخت‌افزاری)..."
+                    )
+                }
+
+                val exported = videoHardsubExporter.exportHardsubbedVideo(
+                    sourceUri = Uri.parse(meta.uriString),
+                    sourceMeta = meta,
+                    cues = cues,
+                    appearance = appearance.value,
+                    onProgress = { renderPct ->
+                        _videoSubState.update {
+                            it.copy(
+                                stage = VideoSubStage.RENDERING_VIDEO,
+                                progressPercent = renderPct,
+                                statusDetail = "در حال چسباندن زیرنویس فارسی روی ویدیو ($renderPct%)..."
+                            )
+                        }
+                    }
+                )
+
+                _videoSubState.update {
+                    it.copy(
+                        stage = VideoSubStage.COMPLETED,
+                        progressPercent = 100,
+                        statusDetail = "ویدیو با زیرنویس فارسی چسبیده و سینک‌شده با موفقیت ساخته شد.",
+                        outputVideoUriString = exported.uriString,
+                        outputDisplayPath = exported.displayPath,
+                        errorMessage = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                _videoSubState.update {
+                    it.copy(
+                        stage = VideoSubStage.IDLE,
+                        progressPercent = 0,
+                        statusDetail = "عملیات توسط کاربر لغو شد.",
+                        errorMessage = null
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                _videoSubState.update {
+                    it.copy(
+                        stage = VideoSubStage.ERROR,
+                        errorMessage = e.localizedMessage ?: "خطا در ساخت ویدیوی زیرنویس‌دار"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelVideoHardsubbing() {
+        videoSubJob?.cancel()
+        videoSubJob = null
+    }
+
+    fun exportVideoPersianSrt() {
+        val state = _videoSubState.value
+        val meta = state.selectedVideo ?: return
+        if (state.cues.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val res = videoHardsubExporter.exportPersianSrtFile(meta.displayName, state.cues)
+                _videoSubState.update {
+                    it.copy(
+                        exportedSrtUriString = res.uriString,
+                        exportedSrtPath = res.displayPath
+                    )
+                }
+            } catch (e: Exception) {
+                _videoSubState.update {
+                    it.copy(errorMessage = e.localizedMessage ?: "خطا در ذخیره فایل SRT")
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
+        videoSubJob?.cancel()
         translator.close()
         super.onCleared()
     }

@@ -26,10 +26,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.ModelTraining
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Help
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.ModelTraining
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -51,8 +53,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -69,12 +73,12 @@ import com.example.ui.screens.EnginesAndModelsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OverlaySettingsScreen
 import com.example.ui.screens.StatusAndGuideScreen
+import com.example.ui.screens.VideoSubtitleScreen
 import com.example.ui.theme.DeepSlateSurface
 import com.example.ui.theme.FarsiSubTheme
 import com.example.ui.theme.MidnightBg
 import com.example.ui.theme.TealContainer
 import com.example.ui.theme.TealLight
-import com.example.ui.theme.TealPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.MainViewModel
 
@@ -82,6 +86,7 @@ private object Routes {
     const val HOME = "home"
     const val OVERLAY = "overlay"
     const val MODELS = "models"
+    const val VIDEO_SUB = "video_sub"
     const val GUIDE = "guide"
 }
 
@@ -149,12 +154,14 @@ fun FarsiSubRoot(
     val deviceCapabilities by viewModel.deviceCapabilities.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val testState by viewModel.testTranslationState.collectAsStateWithLifecycle()
+    val videoSubState by viewModel.videoSubState.collectAsStateWithLifecycle()
 
     LaunchedEffect(requestedTab) {
         if (!requestedTab.isNullOrBlank()) {
             val target = when (requestedTab) {
                 "overlay" -> Routes.OVERLAY
                 "models" -> Routes.MODELS
+                "video_sub" -> Routes.VIDEO_SUB
                 "guide" -> Routes.GUIDE
                 else -> Routes.HOME
             }
@@ -265,10 +272,12 @@ fun FarsiSubRoot(
         }
     }
 
+    // Order requested by user: خانه -> پنجره -> مدل‌ها -> زیرنویس ساز -> وضعیت
     val destinations = listOf(
         NavDestination(Routes.HOME, "خانه", Icons.Rounded.Home, Icons.Outlined.Home),
         NavDestination(Routes.OVERLAY, "پنجره", Icons.Rounded.Tune, Icons.Outlined.Tune),
         NavDestination(Routes.MODELS, "مدل‌ها", Icons.Rounded.ModelTraining, Icons.Outlined.ModelTraining),
+        NavDestination(Routes.VIDEO_SUB, "زیرنویس ساز", Icons.Rounded.Movie, Icons.Outlined.Movie),
         NavDestination(Routes.GUIDE, "وضعیت", Icons.Rounded.Help, Icons.Outlined.HelpOutline)
     )
 
@@ -301,7 +310,14 @@ fun FarsiSubRoot(
                                         contentDescription = dest.label
                                     )
                                 },
-                                label = { Text(dest.label) },
+                                label = {
+                                    Text(
+                                        text = dest.label,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = TealLight,
                                     selectedTextColor = TealLight,
@@ -339,7 +355,7 @@ fun FarsiSubRoot(
                                         contentDescription = dest.label
                                     )
                                 },
-                                label = { Text(dest.label) },
+                                label = { Text(dest.label, maxLines = 1) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = TealLight,
                                     selectedTextColor = TealLight,
@@ -383,8 +399,18 @@ fun FarsiSubRoot(
                     composable(Routes.OVERLAY) {
                         OverlaySettingsScreen(
                             appearance = appearance,
+                            speechConfig = speechConfig,
+                            translationConfig = translationConfig,
+                            serviceState = serviceState,
                             onUpdateAppearance = viewModel::updateAppearance,
-                            onResetGeometry = viewModel::resetOverlayGeometry
+                            onResetGeometry = viewModel::resetOverlayGeometry,
+                            onToggleCapture = viewModel::toggleOverlayCapture,
+                            onApplyFastOfflinePreset = viewModel::applyFastOfflinePreset,
+                            onApplyKeylessOnlinePreset = viewModel::applyKeylessOnlinePreset,
+                            onApplyGeminiPreset = viewModel::applyGeminiOnlinePreset,
+                            onOpenModelsTab = {
+                                navController.navigate(Routes.MODELS) { launchSingleTop = true }
+                            }
                         )
                     }
                     composable(Routes.MODELS) {
@@ -422,6 +448,21 @@ fun FarsiSubRoot(
                             onImportOnnxFolder = viewModel::importOnnxFolder,
                             onImportFromAppFolder = viewModel::importFromAppFolder,
                             onTestTranslate = viewModel::testTranslate
+                        )
+                    }
+                    composable(Routes.VIDEO_SUB) {
+                        VideoSubtitleScreen(
+                            uiState = videoSubState,
+                            speechConfig = speechConfig,
+                            translationConfig = translationConfig,
+                            onVideoPicked = viewModel::selectVideoForSubtitle,
+                            onSelectModeChoice = viewModel::setVideoSubModeChoice,
+                            onStartHardsubbing = viewModel::startVideoHardsubbing,
+                            onCancelHardsubbing = viewModel::cancelVideoHardsubbing,
+                            onExportSrtOnly = viewModel::exportVideoPersianSrt,
+                            onOpenModelsTab = {
+                                navController.navigate(Routes.MODELS) { launchSingleTop = true }
+                            }
                         )
                     }
                     composable(Routes.GUIDE) {

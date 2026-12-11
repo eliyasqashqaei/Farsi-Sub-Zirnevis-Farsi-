@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,15 +23,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -49,8 +58,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.model.OverlayCloseBehavior
+import com.example.model.ServiceRuntimeState
+import com.example.model.SpeechConfig
+import com.example.model.SpeechEngineType
 import com.example.model.SubtitleAppearance
+import com.example.model.TranslationConfig
+import com.example.model.TranslationMode
+import com.example.service.ServiceStateBus
+import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.RoseError
 import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateCard
 import com.example.ui.theme.SlateCardElevated
@@ -60,11 +76,20 @@ import com.example.ui.theme.TealPrimary
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OverlaySettingsScreen(
     appearance: SubtitleAppearance,
+    speechConfig: SpeechConfig,
+    translationConfig: TranslationConfig,
+    serviceState: ServiceRuntimeState,
     onUpdateAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
     onResetGeometry: () -> Unit,
+    onToggleCapture: () -> Unit,
+    onApplyFastOfflinePreset: () -> Unit,
+    onApplyKeylessOnlinePreset: () -> Unit,
+    onApplyGeminiPreset: () -> Unit,
+    onOpenModelsTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val textColors = listOf(
@@ -78,6 +103,12 @@ fun OverlaySettingsScreen(
         Color(0xFF000000) to "مشکی",
         Color(0xFF1E293B) to "ذغالی",
         Color(0xFF062C30) to "سبز تیره"
+    )
+
+    val activeBadge = ServiceStateBus.formatModeBadge(
+        speechEngine = speechConfig.engineType,
+        translationMode = translationConfig.mode,
+        hasGeminiKey = translationConfig.geminiApiKey.isNotBlank()
     )
 
     Box(
@@ -97,6 +128,152 @@ fun OverlaySettingsScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold
                 )
+            }
+
+            // Active mode & quick switch card (accessible right from floating window "تنظیمات" button)
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SlateCard),
+                    border = BorderStroke(1.dp, TealPrimary.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "حالت فعال فعلی",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(TealPrimary.copy(alpha = 0.16f))
+                                    .border(1.dp, TealPrimary.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = activeBadge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TealLight,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val isFastOffline = speechConfig.engineType != SpeechEngineType.GEMINI_AUDIO_ONLINE &&
+                                (translationConfig.mode == TranslationMode.OFFLINE_MLKIT ||
+                                    translationConfig.mode == TranslationMode.OFFLINE_NLLB_ONNX)
+                            val isKeylessOnline = speechConfig.engineType != SpeechEngineType.GEMINI_AUDIO_ONLINE &&
+                                translationConfig.mode == TranslationMode.ONLINE_FREE_WEB
+                            val isGeminiOnline = speechConfig.engineType == SpeechEngineType.GEMINI_AUDIO_ONLINE ||
+                                translationConfig.mode == TranslationMode.ONLINE_GEMINI
+
+                            FilterChip(
+                                selected = isFastOffline,
+                                onClick = onApplyFastOfflinePreset,
+                                label = { Text("آفلاین کامل") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = TealPrimary.copy(alpha = 0.25f),
+                                    selectedLabelColor = TealLight
+                                ),
+                                modifier = Modifier.testTag("overlay_preset_offline")
+                            )
+                            FilterChip(
+                                selected = isKeylessOnline,
+                                onClick = onApplyKeylessOnlinePreset,
+                                label = { Text("آنلاین رایگان") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = TealPrimary.copy(alpha = 0.25f),
+                                    selectedLabelColor = TealLight
+                                ),
+                                modifier = Modifier.testTag("overlay_preset_free_online")
+                            )
+                            FilterChip(
+                                selected = isGeminiOnline,
+                                onClick = onApplyGeminiPreset,
+                                label = {
+                                    Text(
+                                        if (translationConfig.geminiApiKey.isNotBlank()) {
+                                            "Gemini (با کلید)"
+                                        } else {
+                                            "Gemini (بی‌کلید)"
+                                        }
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = TealPrimary.copy(alpha = 0.25f),
+                                    selectedLabelColor = TealLight
+                                ),
+                                modifier = Modifier.testTag("overlay_preset_gemini")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (serviceState.isRunning) {
+                                OutlinedButton(
+                                    onClick = onToggleCapture,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (serviceState.isCapturePaused) EmeraldSuccess else RoseError
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("overlay_screen_toggle_capture")
+                                ) {
+                                    Icon(
+                                        imageVector = if (serviceState.isCapturePaused) Icons.Rounded.PlayCircle else Icons.Rounded.PauseCircle,
+                                        contentDescription = null,
+                                        tint = if (serviceState.isCapturePaused) EmeraldSuccess else RoseError,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (serviceState.isCapturePaused) "روشن کردن ضبط" else "خاموش موقت ضبط",
+                                        color = if (serviceState.isCapturePaused) EmeraldSuccess else RoseError,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = onOpenModelsTab,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SlateCardElevated,
+                                    contentColor = TealLight
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("overlay_open_models_button")
+                            ) {
+                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("مدل‌ها و کلید API", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
             }
 
             // Live Preview Box
@@ -121,7 +298,7 @@ fun OverlaySettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "FarsiSub • پیش‌نمایش پنجره شناور",
+                            text = "$activeBadge • پیش‌نمایش پنجره شناور",
                             style = MaterialTheme.typography.labelSmall,
                             color = TealLight
                         )
@@ -269,6 +446,7 @@ fun OverlaySettingsScreen(
                 }
             }
 
+            // Floating bubble & screen capture UX guide
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -280,37 +458,32 @@ fun OverlaySettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "عملکرد دکمه بستن روی پنجره شناور",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        OverlayCloseBehavior.entries.forEach { behavior ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        onUpdateAppearance { it.copy(closeBehavior = behavior) }
-                                    }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(
-                                    selected = appearance.closeBehavior == behavior,
-                                    onClick = {
-                                        onUpdateAppearance { it.copy(closeBehavior = behavior) }
-                                    },
-                                    colors = RadioButtonDefaults.colors(selectedColor = TealPrimary)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = behavior.titleFa,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary
-                                )
-                            }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = TealLight)
+                            Text(
+                                text = "کنترل پنجره شناور و آیکون گوشه صفحه",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
+                        Text(
+                            text = "• دکمه «ضبط صفحه: روشن/خاموش» در نوار بالای پنجره برای قطع و وصل سریع دریافت صدا بدون بستن پنجره است.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "• زدن دکمه «×» پنجره را به شکل آیکون دایره‌ای FarsiSub به گوشه صفحه جمع می‌کند؛ با یک لمس دوباره باز می‌شود.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "• برای بستن کامل برنامه و سرویس، آیکون شناور را نگه دارید و به سمت علامت «×» وسط پایین صفحه بکشید.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
                     }
                 }
             }

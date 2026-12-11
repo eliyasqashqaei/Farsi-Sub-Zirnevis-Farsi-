@@ -17,6 +17,7 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
@@ -33,6 +34,7 @@ data class AudioFrame(
 interface AudioCaptureSource {
     suspend fun captureLoop(
         silenceThresholdRms: Float,
+        isPausedProvider: () -> Boolean = { false },
         onFrame: suspend (AudioFrame) -> Unit,
         onProlongedSilence: (isSilent: Boolean, allZeros: Boolean) -> Unit
     )
@@ -174,6 +176,7 @@ class InternalAudioCaptureSource(
     @SuppressLint("MissingPermission")
     override suspend fun captureLoop(
         silenceThresholdRms: Float,
+        isPausedProvider: () -> Boolean,
         onFrame: suspend (AudioFrame) -> Unit,
         onProlongedSilence: (isSilent: Boolean, allZeros: Boolean) -> Unit
     ) = withContext(Dispatchers.IO) {
@@ -255,7 +258,30 @@ class InternalAudioCaptureSource(
 
         try {
             recorder.startRecording()
+            var pausedLocally = false
             while (currentCoroutineContext().isActive) {
+                if (isPausedProvider()) {
+                    if (!pausedLocally) {
+                        pausedLocally = true
+                        runCatching {
+                            if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                                recorder.stop()
+                            }
+                        }
+                    }
+                    delay(90L)
+                    continue
+                } else if (pausedLocally) {
+                    pausedLocally = false
+                    runCatching {
+                        if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                            recorder.startRecording()
+                        }
+                    }
+                    lastNonSilentMs = System.currentTimeMillis()
+                    lastNonZeroMs = lastNonSilentMs
+                }
+
                 val read = recorder.read(rawBuffer, 0, rawBuffer.size)
                 if (read > 0) {
                     val mono16kBytes = AudioPcmResampler.resampleTo16kMono(
@@ -333,6 +359,7 @@ class MicrophoneAudioCaptureSource : AudioCaptureSource {
     @SuppressLint("MissingPermission")
     override suspend fun captureLoop(
         silenceThresholdRms: Float,
+        isPausedProvider: () -> Boolean,
         onFrame: suspend (AudioFrame) -> Unit,
         onProlongedSilence: (isSilent: Boolean, allZeros: Boolean) -> Unit
     ) = withContext(Dispatchers.IO) {
@@ -373,7 +400,29 @@ class MicrophoneAudioCaptureSource : AudioCaptureSource {
 
         try {
             recorder.startRecording()
+            var pausedLocally = false
             while (currentCoroutineContext().isActive) {
+                if (isPausedProvider()) {
+                    if (!pausedLocally) {
+                        pausedLocally = true
+                        runCatching {
+                            if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                                recorder.stop()
+                            }
+                        }
+                    }
+                    delay(90L)
+                    continue
+                } else if (pausedLocally) {
+                    pausedLocally = false
+                    runCatching {
+                        if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                            recorder.startRecording()
+                        }
+                    }
+                    lastNonSilentMs = System.currentTimeMillis()
+                }
+
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     val stats = calculateAudioStats(buffer, read)

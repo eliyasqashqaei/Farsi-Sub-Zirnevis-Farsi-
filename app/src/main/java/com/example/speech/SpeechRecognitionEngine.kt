@@ -67,6 +67,7 @@ class VoskSpeechProcessor(
     private var model: Model? = null
     private var recognizer: Recognizer? = null
     private var lastPartialEmitTimeMs = 0L
+    private var lastFinalizedTimeMs = System.currentTimeMillis()
     private val segmenter = SentenceSegmenter()
 
     init {
@@ -78,50 +79,13 @@ class VoskSpeechProcessor(
 
     override suspend fun processAudioFrame(frame: AudioFrame) {
         val rec = recognizer ?: return
+        val now = System.currentTimeMillis()
         val accepted = rec.acceptWaveForm(frame.pcmBytes, frame.bytesRead)
         if (accepted) {
+            lastFinalizedTimeMs = now
             val text = parseVoskField(rec.result, "text")
-            val clean = deduplicator.shouldEmitFinal(text, config.antiRepeatEnabled)
-            if (!clean.isNullOrBlank()) {
-                if (config.sentenceModeEnabled && !config.partialResultsEnabled) {
-                    val sentences = segmenter.addUtterance(clean)
-                    for (sentence in sentences) {
-                        onEmission(
-                            SpeechEmission(
-                                englishText = sentence,
-                                isPartial = false,
-                                engineLabel = "Vosk آفلاین"
-                            )
-                        )
-                    }
-                    if (frame.isSilent) {
-                        segmenter.flushIfMinimumReached()?.let { flushed ->
-                            onEmission(
-                                SpeechEmission(
-                                    englishText = flushed,
-                                    isPartial = false,
-                                    engineLabel = "Vosk آفلاین"
-                                )
-                            )
-                        }
-                    }
-                } else {
-                    val output = if (config.sentenceModeEnabled) {
-                        EnglishNormalizer.normalizeSentence(clean).ifBlank { clean }
-                    } else {
-                        clean
-                    }
-                    onEmission(
-                        SpeechEmission(
-                            englishText = output,
-                            isPartial = false,
-                            engineLabel = "Vosk آفلاین"
-                        )
-                    )
-                }
-            }
+            emitVoskResultText(text, frame.isSilent)
         } else if (config.partialResultsEnabled) {
-            val now = System.currentTimeMillis()
             if (now - lastPartialEmitTimeMs >= 220L) {
                 val partial = parseVoskField(rec.partialResult, "partial")
                 deduplicator.shouldEmitPartial(partial, config.antiRepeatEnabled)?.let { partialText ->
@@ -135,6 +99,15 @@ class VoskSpeechProcessor(
                     )
                 }
             }
+        } else if (config.sentenceModeEnabled && !frame.isSilent && now - lastFinalizedTimeMs >= 3000L) {
+            // Break up continuous non-stop monologues (e.g. YouTube narration) every ~3s once a full clause forms
+            val partial = parseVoskField(rec.partialResult, "partial")
+            val wordCount = partial.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+            if (wordCount >= 6) {
+                lastFinalizedTimeMs = now
+                val committed = parseVoskField(rec.finalResult, "text").ifBlank { partial }
+                emitVoskResultText(committed, isSilent = false)
+            }
         }
 
         if (config.sentenceModeEnabled && !config.partialResultsEnabled) {
@@ -147,6 +120,47 @@ class VoskSpeechProcessor(
                     )
                 )
             }
+        }
+    }
+
+    private suspend fun emitVoskResultText(text: String, isSilent: Boolean) {
+        val clean = deduplicator.shouldEmitFinal(text, config.antiRepeatEnabled)
+        if (clean.isNullOrBlank()) return
+        if (config.sentenceModeEnabled && !config.partialResultsEnabled) {
+            val sentences = segmenter.addUtterance(clean)
+            for (sentence in sentences) {
+                onEmission(
+                    SpeechEmission(
+                        englishText = sentence,
+                        isPartial = false,
+                        engineLabel = "Vosk آفلاین"
+                    )
+                )
+            }
+            if (isSilent) {
+                segmenter.flushIfMinimumReached()?.let { flushed ->
+                    onEmission(
+                        SpeechEmission(
+                            englishText = flushed,
+                            isPartial = false,
+                            engineLabel = "Vosk آفلاین"
+                        )
+                    )
+                }
+            }
+        } else {
+            val output = if (config.sentenceModeEnabled) {
+                EnglishNormalizer.normalizeSentence(clean).ifBlank { clean }
+            } else {
+                clean
+            }
+            onEmission(
+                SpeechEmission(
+                    englishText = output,
+                    isPartial = false,
+                    engineLabel = "Vosk آفلاین"
+                )
+            )
         }
     }
 
@@ -260,11 +274,11 @@ class GeminiAudioSpeechProcessor(
     }
 
     private val primaryModel by lazy {
-        createFirebaseModel(FirebaseAiLogicHelper.PRIMARY_MODEL, ThinkingLevel.LOW)
+        createFirebaseModel(FirebaseAiLogicHelper.FALLBACK_MODEL, ThinkingLevel.MINIMAL)
     }
 
     private val fallbackModel by lazy {
-        createFirebaseModel(FirebaseAiLogicHelper.FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+        createFirebaseModel(FirebaseAiLogicHelper.PRIMARY_MODEL, ThinkingLevel.LOW)
     }
 
     private val pcmBuffer = ByteArrayOutputStream(96_000)
@@ -293,8 +307,8 @@ class GeminiAudioSpeechProcessor(
         pcmBuffer.write(frame.pcmBytes, 0, frame.bytesRead)
 
         val elapsedMs = System.currentTimeMillis() - chunkStartMs
-        val maxBytes = 16000 * 2 * 2 + 16000 // ~2.5 seconds of 16kHz PCM16 mono
-        if ((pcmBuffer.size() >= maxBytes || (elapsedMs >= 2600L && voicedFramesCount >= 3)) && !inFlight.get()) {
+        val maxBytes = 16000 * 2 * 2 + 4000 // ~2.12 seconds of 16kHz PCM16 mono
+        if ((pcmBuffer.size() >= maxBytes || (elapsedMs >= 2150L && voicedFramesCount >= 3)) && !inFlight.get()) {
             dispatchCurrentChunk()
         } else if (pcmBuffer.size() > maxBytes * 2) {
             pcmBuffer.reset()

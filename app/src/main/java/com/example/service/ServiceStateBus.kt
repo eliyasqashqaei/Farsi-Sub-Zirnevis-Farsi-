@@ -21,6 +21,7 @@ object ServiceStateBus {
         _state.update {
             it.copy(
                 isRunning = running,
+                isCapturePaused = if (!running) false else it.isCapturePaused,
                 activeMode = mode,
                 status = status,
                 statusDetail = detail,
@@ -28,6 +29,44 @@ object ServiceStateBus {
                 silenceWarning = if (!running) null else it.silenceWarning,
                 audioLevelRms = if (!running) 0f else it.audioLevelRms
             )
+        }
+    }
+
+    fun formatModeBadge(
+        speechEngine: com.example.model.SpeechEngineType,
+        translationMode: com.example.model.TranslationMode,
+        hasGeminiKey: Boolean,
+        speechFallbackActive: Boolean = false
+    ): String {
+        val effectiveSpeech = if (speechFallbackActive && speechEngine == com.example.model.SpeechEngineType.GEMINI_AUDIO_ONLINE) {
+            "Vosk"
+        } else {
+            when (speechEngine) {
+                com.example.model.SpeechEngineType.VOSK_OFFLINE -> "Vosk"
+                com.example.model.SpeechEngineType.MOONSHINE_ONNX -> "Moonshine"
+                com.example.model.SpeechEngineType.ANDROID_SPEECH -> "سیستم"
+                com.example.model.SpeechEngineType.GEMINI_AUDIO_ONLINE -> "Gemini"
+            }
+        }
+        return when {
+            speechEngine == com.example.model.SpeechEngineType.GEMINI_AUDIO_ONLINE && !speechFallbackActive -> {
+                if (hasGeminiKey) "آنلاین • Gemini (با کلید)" else "آنلاین • Gemini (بی‌کلید)"
+            }
+            translationMode == com.example.model.TranslationMode.ONLINE_GEMINI -> {
+                if (hasGeminiKey) "آنلاین • $effectiveSpeech+Gemini (کلید)" else "آنلاین • $effectiveSpeech+Gemini (بی‌کلید)"
+            }
+            translationMode == com.example.model.TranslationMode.ONLINE_FREE_WEB -> {
+                "آنلاین رایگان • $effectiveSpeech"
+            }
+            translationMode == com.example.model.TranslationMode.AUTO_SMART -> {
+                "هوشمند • $effectiveSpeech"
+            }
+            translationMode == com.example.model.TranslationMode.OFFLINE_NLLB_ONNX -> {
+                "آفلاین • $effectiveSpeech+NLLB"
+            }
+            else -> {
+                "آفلاین • $effectiveSpeech+MLKit"
+            }
         }
     }
 
