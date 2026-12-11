@@ -139,4 +139,31 @@ class ExampleRobolectricTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun freeTranslationMirrors_parsesAllProvidersJson() {
+        val gtxParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.GOOGLE_GTX,
+            """[[["سلام ","Hello ",null,null,1],["دنیا","world",null,null,1]],null,"en"]"""
+        )
+        assertEquals("سلام دنیا", gtxParsed)
+
+        val clients5ObjParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.GOOGLE_CLIENTS5,
+            """{"sentences":[{"trans":"سلام "},{"trans":"دوست من"}]}"""
+        )
+        assertEquals("سلام دوست من", clients5ObjParsed)
+
+        val lingvaParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.LINGVA_ML,
+            """{"translation":"صبح بخیر"}"""
+        )
+        assertEquals("صبح بخیر", lingvaParsed)
+
+        val myMemoryParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
+            com.example.translation.FreeTranslationMirrors.MirrorKind.MYMEMORY,
+            """{"responseData":{"translatedText":"شب بخیر"},"responseStatus":200}"""
+        )
+        assertEquals("شب بخیر", myMemoryParsed)
+    }
 }

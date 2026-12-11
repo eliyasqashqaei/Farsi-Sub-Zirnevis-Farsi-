@@ -277,7 +277,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun freeTranslationMirrors_rotatesOn429CooldownAndParsesAllProviders() {
+    fun freeTranslationMirrors_rotatesOn429Cooldown() {
         com.example.translation.FreeTranslationMirrors.clearCooldowns()
         val now = 1_000_000L
         val initialOrder = com.example.translation.FreeTranslationMirrors.orderedMirrors(now)
@@ -300,23 +300,12 @@ class ExampleUnitTest {
             rotated.last()
         )
 
-        val gtxParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
+        val gtxUrl = com.example.translation.FreeTranslationMirrors.buildRequestUrl(
             com.example.translation.FreeTranslationMirrors.MirrorKind.GOOGLE_GTX,
-            """[[["سلام ","Hello ",null,null,1],["دنیا","world",null,null,1]],null,"en"]"""
+            "hello world"
         )
-        assertEquals("سلام دنیا", gtxParsed)
-
-        val lingvaParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
-            com.example.translation.FreeTranslationMirrors.MirrorKind.LINGVA_ML,
-            """{"translation":"صبح بخیر"}"""
-        )
-        assertEquals("صبح بخیر", lingvaParsed)
-
-        val myMemoryParsed = com.example.translation.FreeTranslationMirrors.parseResponse(
-            com.example.translation.FreeTranslationMirrors.MirrorKind.MYMEMORY,
-            """{"responseData":{"translatedText":"شب بخیر"},"responseStatus":200}"""
-        )
-        assertEquals("شب بخیر", myMemoryParsed)
+        assertTrue(gtxUrl.contains("translate.googleapis.com"))
+        assertTrue(gtxUrl.contains("sl=en&tl=fa"))
         com.example.translation.FreeTranslationMirrors.clearCooldowns()
     }
 
